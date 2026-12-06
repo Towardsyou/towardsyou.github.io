@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="zh_Hans_CN" data-bs-theme="light">
+    <head>
+        <meta charset="utf-8">
+        <meta http-equiv="X-UA-Compatible" content="IE=edge">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        
+        
+        <link rel="canonical" href="https://towardsyou.github.io/books/stream-processing/part-02-%E5%BA%94%E7%94%A8%E7%AF%87%E5%BA%8F%E7%AB%A0/">
+        <link rel="shortcut icon" href="../../img/favicon.ico">
+        <title>第二部分序章｜流处理的应用场景与设计取舍 - Towardsyou 的书架</title>
+        <link href="../../css/bootstrap.min.css" rel="stylesheet">
+        <link href="../../css/fontawesome.min.css" rel="stylesheet">
+        <link href="../../css/brands.min.css" rel="stylesheet">
+        <link href="../../css/solid.min.css" rel="stylesheet">
+        <link href="../../css/v4-font-face.min.css" rel="stylesheet">
+        <link href="../../css/base.css" rel="stylesheet"> 
+    </head>
+
+    <body>
+        <div class="navbar fixed-top navbar-expand-lg navbar-dark bg-primary">
+            <div class="container">
+                <a class="navbar-brand" href="../..">Towardsyou 的书架</a>
+                <!-- Expander button -->
+                <button type="button" class="navbar-toggler" data-bs-toggle="collapse" data-bs-target="#navbar-collapse" aria-controls="navbar-collapse" aria-expanded="false" aria-label="Toggle navigation">
+                    <span class="navbar-toggler-icon"></span>
+                </button>
+
+                <!-- Expanded navigation -->
+                <div id="navbar-collapse" class="navbar-collapse collapse">
+
+                    <ul class="nav navbar-nav ms-md-auto">
+                        <li class="nav-item">
+                            <a href="#" class="nav-link" data-bs-toggle="modal" data-bs-target="#mkdocs_search_modal">
+                                <i class="fa fa-search"></i> 搜索
+                            </a>
+                        </li>
+                            <li class="nav-item">
+                                <a href="https://github.com/Towardsyou/practice/edit/master/docs/stream-processing/part-02-应用篇序章.md" class="nav-link">在Towardsyou/practice上编辑
+                                    </a>
+                            </li>
+                    </ul>
+                </div>
+            </div>
+        </div>
+
+        <div class="container">
+            <div class="row">
+                    <div class="col-md-3"><div class="navbar-expand-md bs-sidebar hidden-print affix" role="complementary">
+    <div class="navbar-header">
+        <button type="button" class="navbar-toggler collapsed" data-bs-toggle="collapse" data-bs-target="#toc-collapse" title="目录">
+            <span class="fa fa-angle-down"></span>
+        </button>
+    </div>
+
+    
+    <div id="toc-collapse" class="navbar-collapse collapse card bg-body-tertiary">
+        <ul class="nav flex-column">
+            
+            <li class="nav-item" data-bs-level="1"><a href="#第二部分序章流处理的应用场景与设计取舍" class="nav-link">第二部分序章｜流处理的应用场景与设计取舍</a>
+              <ul class="nav flex-column">
+            <li class="nav-item" data-bs-level="2"><a href="#结果可见路径与瓶颈" class="nav-link">结果可见路径与瓶颈</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#应用场景与验收目标" class="nav-link">应用场景与验收目标</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+              </ul>
+            </li>
+        </ul>
+    </div>
+</div></div>
+                    <div class="col-md-9" role="main">
+
+<h1 id="第二部分序章流处理的应用场景与设计取舍">第二部分序章｜流处理的应用场景与设计取舍<a class="headerlink" href="#第二部分序章流处理的应用场景与设计取舍" title="Permanent link">&para;</a></h1>
+<p>同一笔迟到的订单，看板可以把 42 改成 43，告警发错了却不好撤回，入湖补写还要保证不重不漏。<strong>优化之前，先说清用户要多快看到什么，以及结果能不能改。</strong></p>
+<h2 id="结果可见路径与瓶颈">结果可见路径与瓶颈<a class="headerlink" href="#结果可见路径与瓶颈" title="Permanent link">&para;</a></h2>
+<p>沿链路区分「还没读」「还没算」「还没发布」和「用户还没看到」：</p>
+<div class="mermaid">flowchart LR
+    A[读取输入] --&gt; B[分区交换与计算]
+    B --&gt; C[发布或提交]
+    C --&gt; D[业务可见]
+    B -.-&gt; E[Checkpoint 与恢复点]</div>
+<p><strong>算完不等于可见。</strong> 更新仍可能在等窗口关闭、下一轮批次、目标端提交或看板刷新。Checkpoint 为故障恢复服务，不是每条记录必经的步骤。</p>
+<h2 id="应用场景与验收目标">应用场景与验收目标<a class="headerlink" href="#应用场景与验收目标" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong><a href="../08-%E5%AE%9E%E6%97%B6%E7%9C%8B%E6%9D%BF/">第 8 章 · 看板新鲜度与窗口修正</a></strong>（用第 3 章的结果时机）</li>
+<li><strong>需求：</strong> 首个数字多快可见？晚到多久还能修正？</li>
+<li><strong>瓶颈与取舍：</strong> 窗口在等数据，还是聚合、发布或查询慢？比较频繁推送、合并更新和直接查物化视图。</li>
+<li><strong>验收：</strong> 分开测首次可见与修正可见的时间，再看写入量和查询延迟。</li>
+<li><strong><a href="../09-%E5%AE%9E%E6%97%B6%E5%91%8A%E8%AD%A6/">第 9 章 · 实时告警</a></strong>（用第 2、7 章的状态归属和外部结果保证）</li>
+<li><strong>需求：</strong> 首次命中就发，还是等证据齐备？重放时哪些通知算同一次？</li>
+<li><strong>瓶颈与取舍：</strong> 热点账户限制并行；等更多事件会推迟判断；通知端限流时，加快计算只会增加排队。</li>
+<li><strong>验收：</strong> 看事件到通知的耗时、漏报和重复通知，并试一次重放。</li>
+<li><strong><a href="../10-%E5%AE%9E%E6%97%B6ETL%E4%B8%8E%E5%85%A5%E6%B9%96/">第 10 章 · 实时 ETL 与入湖</a></strong>（用第 4–7 章的流量控制、恢复与外部提交）</li>
+<li><strong>需求：</strong> 数据是追加还是可更新？补数用哪一版商户资料？</li>
+<li><strong>源端衔接：</strong> <a href="https://docs.risingwave.com/get-started/recipes/cdc-postgres">CDC</a> 初始扫描期间数据库还在更新，怎样从全量快照过渡到增量变更，不漏掉或重复应用更新？</li>
+<li><strong>瓶颈与取舍：</strong> 回填和实时输入争用计算与 I/O；关联可能放大中间结果；频繁小批写入可能卡在提交。</li>
+<li><strong>验收：</strong> 同时看实时积压、回填进度和提交开销，并核对历史与增量接续处的结果。</li>
+</ul>
+<p>本篇覆盖三类结果的交付路径，不逐项介绍连接器或部署配置。项目对照从 <a href="https://spark.apache.org/docs/4.0.2/streaming/apis-on-dataframes-and-datasets.html">Spark 的触发和输出模式</a>、<a href="https://docs.risingwave.com/performance/troubleshoot-e2e-latency">RisingWave 的物化视图和输出延迟</a>、<a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/connectors/datastream/guarantees/">Flink 的连接器容错边界</a>切入。上线后如果没有达到目标，按<a href="../part-03-%E6%8E%92%E9%9A%9C%E7%AF%87%E5%BA%8F%E7%AB%A0/">排障篇序章</a>沿同一条链路反查。</p>
+<p><a href="../00-%E5%BA%8F%E7%AB%A0/#全书总览">返回全书总览</a></p></div>
+            </div>
+        </div>
+
+        <footer class="col-md-12">
+            <hr>
+            <p>用<a href="https://www.mkdocs.org/">MkDocs</a>建立的文档。</p>
+        </footer>
+        <script src="../../js/bootstrap.bundle.min.js"></script>
+        <script>
+            var base_url = "../..",
+                shortcuts = {"help": 191, "next": 78, "previous": 80, "search": 83};
+        </script>
+        <script src="../../js/base.js"></script>
+        <script src="../../assets/mermaid.mjs" type="module"></script>
+        <script src="../../search/main.js"></script>
+
+        <div class="modal" id="mkdocs_search_modal" tabindex="-1" role="dialog" aria-labelledby="searchModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-lg">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h4 class="modal-title" id="searchModalLabel">搜索</h4>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="关闭"></button>
+            </div>
+            <div class="modal-body">
+                <p>从这里您可以搜索这些文档。在下面输入您需要搜索的内容。</p>
+                <form>
+                    <div class="form-group">
+                        <input type="search" class="form-control" placeholder="搜索..." id="mkdocs-search-query" title="在此输入搜索内容">
+                    </div>
+                </form>
+                <div id="mkdocs-search-results" data-no-results-text="没有搜索到结果"></div>
+            </div>
+            <div class="modal-footer">
+            </div>
+        </div>
+    </div>
+</div><div class="modal" id="mkdocs_keyboard_modal" tabindex="-1" role="dialog" aria-labelledby="keyboardModalLabel" aria-hidden="true">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h4 class="modal-title" id="keyboardModalLabel">键盘热键</h4>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="关闭"></button>
+            </div>
+            <div class="modal-body">
+              <table class="table">
+                <thead>
+                  <tr>
+                    <th style="width: 20%;">键</th>
+                    <th>动作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td class="help shortcut"><kbd>?</kbd></td>
+                    <td>打开这个帮助</td>
+                  </tr>
+                  <tr>
+                    <td class="next shortcut"><kbd>n</kbd></td>
+                    <td>下一页面</td>
+                  </tr>
+                  <tr>
+                    <td class="prev shortcut"><kbd>p</kbd></td>
+                    <td>上一页面</td>
+                  </tr>
+                  <tr>
+                    <td class="search shortcut"><kbd>s</kbd></td>
+                    <td>搜索</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="modal-footer">
+            </div>
+        </div>
+    </div>
+</div>
+
+    </body>
+</html>

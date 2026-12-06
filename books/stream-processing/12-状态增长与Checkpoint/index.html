@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="zh_Hans_CN" data-bs-theme="light">
+    <head>
+        <meta charset="utf-8">
+        <meta http-equiv="X-UA-Compatible" content="IE=edge">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        
+        
+        <link rel="canonical" href="https://towardsyou.github.io/books/stream-processing/12-%E7%8A%B6%E6%80%81%E5%A2%9E%E9%95%BF%E4%B8%8ECheckpoint/">
+        <link rel="shortcut icon" href="../../img/favicon.ico">
+        <title>第 12 章｜状态增长与 Checkpoint - Towardsyou 的书架</title>
+        <link href="../../css/bootstrap.min.css" rel="stylesheet">
+        <link href="../../css/fontawesome.min.css" rel="stylesheet">
+        <link href="../../css/brands.min.css" rel="stylesheet">
+        <link href="../../css/solid.min.css" rel="stylesheet">
+        <link href="../../css/v4-font-face.min.css" rel="stylesheet">
+        <link href="../../css/base.css" rel="stylesheet"> 
+    </head>
+
+    <body>
+        <div class="navbar fixed-top navbar-expand-lg navbar-dark bg-primary">
+            <div class="container">
+                <a class="navbar-brand" href="../..">Towardsyou 的书架</a>
+                <!-- Expander button -->
+                <button type="button" class="navbar-toggler" data-bs-toggle="collapse" data-bs-target="#navbar-collapse" aria-controls="navbar-collapse" aria-expanded="false" aria-label="Toggle navigation">
+                    <span class="navbar-toggler-icon"></span>
+                </button>
+
+                <!-- Expanded navigation -->
+                <div id="navbar-collapse" class="navbar-collapse collapse">
+
+                    <ul class="nav navbar-nav ms-md-auto">
+                        <li class="nav-item">
+                            <a href="#" class="nav-link" data-bs-toggle="modal" data-bs-target="#mkdocs_search_modal">
+                                <i class="fa fa-search"></i> 搜索
+                            </a>
+                        </li>
+                            <li class="nav-item">
+                                <a href="https://github.com/Towardsyou/practice/edit/master/docs/stream-processing/12-状态增长与Checkpoint.md" class="nav-link">在Towardsyou/practice上编辑
+                                    </a>
+                            </li>
+                    </ul>
+                </div>
+            </div>
+        </div>
+
+        <div class="container">
+            <div class="row">
+                    <div class="col-md-3"><div class="navbar-expand-md bs-sidebar hidden-print affix" role="complementary">
+    <div class="navbar-header">
+        <button type="button" class="navbar-toggler collapsed" data-bs-toggle="collapse" data-bs-target="#toc-collapse" title="目录">
+            <span class="fa fa-angle-down"></span>
+        </button>
+    </div>
+
+    
+    <div id="toc-collapse" class="navbar-collapse collapse card bg-body-tertiary">
+        <ul class="nav flex-column">
+            
+            <li class="nav-item" data-bs-level="1"><a href="#第-12-章状态增长与-checkpoint" class="nav-link">第 12 章｜状态增长与 Checkpoint</a>
+              <ul class="nav flex-column">
+            <li class="nav-item" data-bs-level="2"><a href="#121-statein-flight-data-与写入量" class="nav-link">12.1 State、In-Flight Data 与写入量</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#122-checkpoint-时间分解" class="nav-link">12.2 Checkpoint 时间分解</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#123-retentionhot-key-与-buffer-的取舍" class="nav-link">12.3 Retention、Hot Key 与 Buffer 的取舍</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#124-其他引擎的观测边界" class="nav-link">12.4 其他引擎的观测边界</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#125-恢复验收" class="nav-link">12.5 恢复验收</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+              </ul>
+            </li>
+        </ul>
+    </div>
+</div></div>
+                    <div class="col-md-9" role="main">
+
+<h1 id="第-12-章状态增长与-checkpoint">第 12 章｜状态增长与 Checkpoint<a class="headerlink" href="#第-12-章状态增长与-checkpoint" title="Permanent link">&para;</a></h1>
+<p>订单入湖前，作业把订单流与商户变更流做有时间边界的 join。上线时给 join 留了很宽的匹配范围，补数期间，state 随待匹配的历史累积。10:00，sink 写入正常，checkpoint 却从几秒拉长到 20 秒。14:00，补数高峰留下的条目已随 watermark 推进而清退，入湖端又开始限流，checkpoint 再次花了 20 秒。两次都慢，第一次该查持久化，第二次该查 barrier 为什么走不动。以下数字用于手算，不是实测。</p>
+<h2 id="121-statein-flight-data-与写入量">12.1 State、In-Flight Data 与写入量<a class="headerlink" href="#121-statein-flight-data-与写入量" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>State cardinality</strong> 是还保留多少条目，不只是有多少个 key。一个商户就可能挂着大量订单或历史版本。条目数与 state bytes 要一起看：条目数不变，单条变宽也会涨；条目已过期，物理文件也未必立即缩小。</li>
+<li><strong>In-flight bytes</strong> 是还在通道里等下游处理的数据，不是 join 留下的历史。Aligned checkpoint 不保存 channel state；unaligned checkpoint 则保存跨过恢复边界的在途数据。网络队列有多大，不等于这一轮捕获了多少。</li>
+<li><strong>Incremental checkpoint 写入量</strong> 是这一轮新持久化的数据量，不是恢复要读的完整集合。Flink 的 RocksDB incremental checkpoint 可以复用旧文件；新文件也可能来自 compaction，因此新增字节并不等于新增业务记录。对照 <a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/ops/monitoring/checkpoint_monitoring/#history-tab">Flink 2.3 的 Checkpoint Monitoring</a> 中的 <code>Checkpointed Data Size</code>、<code>Full Checkpoint Data Size</code> 与 <code>Processed (persisted) in-flight data</code>，不要把任何一列直接当成 join 条目数。</li>
+</ul>
+<h2 id="122-checkpoint-时间分解">12.2 Checkpoint 时间分解<a class="headerlink" href="#122-checkpoint-时间分解" title="Permanent link">&para;</a></h2>
+<p>先按 checkpoint ID 找最后确认的 subtask，再看它所在的 operator 和上游。下表两轮都是 aligned checkpoint；前四项取自各轮最后确认的 subtask，末项是作业级统计。</p>
+<table>
+<thead>
+<tr>
+<th>Flink 2.3 观测</th>
+<th>含义</th>
+<th style="text-align: right;">10:00</th>
+<th style="text-align: right;">14:00</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Start Delay</td>
+<td>从 barrier 创建到首个 barrier 到达</td>
+<td style="text-align: right;">1 s</td>
+<td style="text-align: right;">12 s</td>
+</tr>
+<tr>
+<td>Alignment Duration</td>
+<td>从处理首个到处理末个 barrier</td>
+<td style="text-align: right;">1 s</td>
+<td style="text-align: right;">6 s</td>
+</tr>
+<tr>
+<td>Sync Duration</td>
+<td>在 subtask 上同步准备 snapshot，阻塞正常处理</td>
+<td style="text-align: right;">1 s</td>
+<td style="text-align: right;">0.5 s</td>
+</tr>
+<tr>
+<td>Async Duration</td>
+<td>异步阶段，包含 checkpoint 持久化</td>
+<td style="text-align: right;">16 s</td>
+<td style="text-align: right;">0.5 s</td>
+</tr>
+<tr>
+<td>End to End Duration</td>
+<td>从触发到最后一份确认到达</td>
+<td style="text-align: right;">20 s</td>
+<td style="text-align: right;">20 s</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li><strong>10:00：先查写入。</strong> 该轮引用 320 GiB，但只新写 32 GiB，其余约 288 GiB 可复用。最后确认的 subtask 同期写入 16 GiB，16 秒折合约 1 GiB/s；这是该阶段的有效速率，不是存储带宽测试。若存储请求耗时未变而新增文件量随留存 state 增长，先查保留范围与文件改写；若同等写入量耗时突然变长，再查存储延迟、限流与写入竞争。</li>
+<li><strong>14:00：先查排队。</strong> 完整引用量已降到 80 GiB，本轮只新写 4 GiB。首个 barrier 要 12 秒才到，等齐又花 6 秒；18 秒发生在本地 snapshot 之前。若 sink 限流先出现，随后上游 buffer 积压、backpressure 升高，就先恢复 sink 的处理能力，而不是给 checkpoint storage 加带宽。</li>
+</ul>
+<p>各 subtask 并行推进，不能把它们的耗时相加，也不能把不同 subtask 的各项最大值拼成总耗时。Unaligned 模式下，<code>Async Duration</code> 还可能覆盖等待末个 barrier 和保存 channel state 的时间，并非纯写盘时间。平均值也会藏住热点：若 10:00 的 320 GiB 几乎都来自 join，按 8 个 join subtask 算，平均 40 GiB，但一个 subtask 可能独占 208 GiB，其余各 16 GiB。看各 subtask 的大小、耗时和 key 分布，才能区分单一 hot key 与多个 key 恰好落到同一分区。</p>
+<h2 id="123-retentionhot-key-与-buffer-的取舍">12.3 Retention、Hot Key 与 Buffer 的取舍<a class="headerlink" href="#123-retentionhot-key-与-buffer-的取舍" title="Permanent link">&para;</a></h2>
+<ol>
+<li><strong>先给 state retention 定业务边界。</strong> 按 join 的匹配时间范围、watermark 和迟到处理约定确定何时不再需要旧订单或商户版本。先确认 watermark 仍在推进；保留上限很短也不代表 event-time state 会准时清理。TTL 是过期策略，不是任意止血开关：按处理时间过期不等于按事件时间封账，删早了会让本该匹配的订单变成未匹配。超出在线范围的数据若要修正，须另有补数或对账路径。</li>
+<li><strong>只拆语义允许拆的 hot key。</strong> 可合并的聚合可先分片汇总，再按原 key 合并。对商户 join，订单分片后，每片仍须拿到正确的商户版本；复制维表更新会增加流量与 state。若必须在同一 key 上维护严格顺序或共享匹配状态，增加并行度也不会自动把它拆开。</li>
+<li><strong>先治持续拥堵，再调整 checkpoint。</strong> <a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/ops/state/checkpointing_under_backpressure/">Flink 的 buffer debloating</a> 可以减少排在 barrier 前的字节，也能减少 unaligned checkpoint 要保存的在途数据；缓冲余量缩小后，要复测突发吞吐。若持续慢在 barrier 传播或对齐，且持久化还有余量，可评估 unaligned checkpoint，用额外写入和恢复读取换取少等待。它不修复存储瓶颈，也不支持并发的 unaligned checkpoint。</li>
+</ol>
+<h2 id="124-其他引擎的观测边界">12.4 其他引擎的观测边界<a class="headerlink" href="#124-其他引擎的观测边界" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>Spark Structured Streaming 4.0.2</strong> 默认以 micro-batch 运行。把同批次的 <code>stateOperators.numRowsTotal</code>、<code>numRowsRemoved</code> 与 <code>durationMs.triggerExecution</code>、watermark 一起看，判断条目是否在清退、批次是否仍变慢；批次耗时不是 Flink 的 alignment。使用 RocksDB state store 时还可对照 <a href="https://spark.apache.org/docs/4.0.2/streaming/apis-on-dataframes-and-datasets.html#rocksdb-state-store-changelog-checkpointing">changelog checkpointing</a>：上传 state 更新与上传新 SST 文件的写入量口径不同。<a href="https://spark.apache.org/docs/4.0.2/streaming/apis-on-dataframes-and-datasets.html#monitoring-streaming-queries">查询进度</a>要结合实际启用的指标读。</li>
+<li><strong>RisingWave</strong> 的<a href="https://docs.risingwave.com/performance/metrics#barrier-monitoring">监控文档</a>建议一起看 Barrier Latency 和 Barrier Number，并按 partial graph 缩小范围。两者同时攀升是积压证据；要判断持久化是否在拖慢推进，还需对照 <a href="https://docs.risingwave.com/reference/data-persistence#what-are-barriers-and-checkpoints">checkpoint 的持久化边界</a>和 object storage 的请求耗时，不能把 Barrier Latency 当作 Flink 的 alignment。</li>
+<li><strong>Kafka Streams</strong> 的<a href="https://kafka.apache.org/40/streams/architecture/#fault-tolerance">本地 state store</a>可以靠重放 changelog 恢复。当地 state 丢失时，恢复还得看要重放多少更新，不能只看最后留下多少条目。</li>
+</ul>
+<h2 id="125-恢复验收">12.5 恢复验收<a class="headerlink" href="#125-恢复验收" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>State 与持久化：</strong> 在相近输入量和迟到分布下，等保留周期走完，再比较条目数、完整引用量、最重 subtask、新写入量与 checkpoint 完成情况。确认已完成的恢复点和它引用的文件都可读，不能只看到本轮上传变小就算通过。</li>
+<li><strong>结果与耗时：</strong> 从已完成的恢复点演练重启，分别记录 state 装载耗时和追平输入、恢复可见输出的耗时。按匹配范围、迟到和补数 policy 对账：覆盖边界内外的订单、商户版本、未匹配记录与 sink 重放后的重复或漏写。只有这些结果符合约定，且恢复耗时达标，checkpoint 变快才算有效。</li>
+</ul>
+<p><a href="../00-%E5%BA%8F%E7%AB%A0/#全书总览">全书总览</a> · <a href="../11-%E7%BB%93%E6%9E%9C%E5%8F%98%E6%85%A2%E6%88%96%E5%81%9C%E6%9B%B4/">上一章：结果变慢或停更</a> · <a href="../13-%E7%BB%93%E6%9E%9C%E5%BC%82%E5%B8%B8%E4%B8%8E%E6%81%A2%E5%A4%8D%E5%A4%B1%E8%B4%A5/">下一章：结果异常与恢复失败</a></p></div>
+            </div>
+        </div>
+
+        <footer class="col-md-12">
+            <hr>
+            <p>用<a href="https://www.mkdocs.org/">MkDocs</a>建立的文档。</p>
+        </footer>
+        <script src="../../js/bootstrap.bundle.min.js"></script>
+        <script>
+            var base_url = "../..",
+                shortcuts = {"help": 191, "next": 78, "previous": 80, "search": 83};
+        </script>
+        <script src="../../js/base.js"></script>
+        <script src="../../assets/mermaid.mjs" type="module"></script>
+        <script src="../../search/main.js"></script>
+
+        <div class="modal" id="mkdocs_search_modal" tabindex="-1" role="dialog" aria-labelledby="searchModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-lg">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h4 class="modal-title" id="searchModalLabel">搜索</h4>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="关闭"></button>
+            </div>
+            <div class="modal-body">
+                <p>从这里您可以搜索这些文档。在下面输入您需要搜索的内容。</p>
+                <form>
+                    <div class="form-group">
+                        <input type="search" class="form-control" placeholder="搜索..." id="mkdocs-search-query" title="在此输入搜索内容">
+                    </div>
+                </form>
+                <div id="mkdocs-search-results" data-no-results-text="没有搜索到结果"></div>
+            </div>
+            <div class="modal-footer">
+            </div>
+        </div>
+    </div>
+</div><div class="modal" id="mkdocs_keyboard_modal" tabindex="-1" role="dialog" aria-labelledby="keyboardModalLabel" aria-hidden="true">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h4 class="modal-title" id="keyboardModalLabel">键盘热键</h4>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="关闭"></button>
+            </div>
+            <div class="modal-body">
+              <table class="table">
+                <thead>
+                  <tr>
+                    <th style="width: 20%;">键</th>
+                    <th>动作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td class="help shortcut"><kbd>?</kbd></td>
+                    <td>打开这个帮助</td>
+                  </tr>
+                  <tr>
+                    <td class="next shortcut"><kbd>n</kbd></td>
+                    <td>下一页面</td>
+                  </tr>
+                  <tr>
+                    <td class="prev shortcut"><kbd>p</kbd></td>
+                    <td>上一页面</td>
+                  </tr>
+                  <tr>
+                    <td class="search shortcut"><kbd>s</kbd></td>
+                    <td>搜索</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="modal-footer">
+            </div>
+        </div>
+    </div>
+</div>
+
+    </body>
+</html>

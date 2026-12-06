@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="zh_Hans_CN" data-bs-theme="light">
+    <head>
+        <meta charset="utf-8">
+        <meta http-equiv="X-UA-Compatible" content="IE=edge">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        
+        
+        <link rel="canonical" href="https://towardsyou.github.io/books/stream-processing/07-%E5%A4%96%E9%83%A8%E5%8F%AF%E8%A7%81%E7%BB%93%E6%9E%9C/">
+        <link rel="shortcut icon" href="../../img/favicon.ico">
+        <title>第 7 章｜外部可见结果 - Towardsyou 的书架</title>
+        <link href="../../css/bootstrap.min.css" rel="stylesheet">
+        <link href="../../css/fontawesome.min.css" rel="stylesheet">
+        <link href="../../css/brands.min.css" rel="stylesheet">
+        <link href="../../css/solid.min.css" rel="stylesheet">
+        <link href="../../css/v4-font-face.min.css" rel="stylesheet">
+        <link href="../../css/base.css" rel="stylesheet"> 
+    </head>
+
+    <body>
+        <div class="navbar fixed-top navbar-expand-lg navbar-dark bg-primary">
+            <div class="container">
+                <a class="navbar-brand" href="../..">Towardsyou 的书架</a>
+                <!-- Expander button -->
+                <button type="button" class="navbar-toggler" data-bs-toggle="collapse" data-bs-target="#navbar-collapse" aria-controls="navbar-collapse" aria-expanded="false" aria-label="Toggle navigation">
+                    <span class="navbar-toggler-icon"></span>
+                </button>
+
+                <!-- Expanded navigation -->
+                <div id="navbar-collapse" class="navbar-collapse collapse">
+
+                    <ul class="nav navbar-nav ms-md-auto">
+                        <li class="nav-item">
+                            <a href="#" class="nav-link" data-bs-toggle="modal" data-bs-target="#mkdocs_search_modal">
+                                <i class="fa fa-search"></i> 搜索
+                            </a>
+                        </li>
+                            <li class="nav-item">
+                                <a href="https://github.com/Towardsyou/practice/edit/master/docs/stream-processing/07-外部可见结果.md" class="nav-link">在Towardsyou/practice上编辑
+                                    </a>
+                            </li>
+                    </ul>
+                </div>
+            </div>
+        </div>
+
+        <div class="container">
+            <div class="row">
+                    <div class="col-md-3"><div class="navbar-expand-md bs-sidebar hidden-print affix" role="complementary">
+    <div class="navbar-header">
+        <button type="button" class="navbar-toggler collapsed" data-bs-toggle="collapse" data-bs-target="#toc-collapse" title="目录">
+            <span class="fa fa-angle-down"></span>
+        </button>
+    </div>
+
+    
+    <div id="toc-collapse" class="navbar-collapse collapse card bg-body-tertiary">
+        <ul class="nav flex-column">
+            
+            <li class="nav-item" data-bs-level="1"><a href="#第-7-章外部可见结果" class="nav-link">第 7 章｜外部可见结果</a>
+              <ul class="nav flex-column">
+            <li class="nav-item" data-bs-level="2"><a href="#71-sourcestate-与外部可见性" class="nav-link">7.1 Source、State 与外部可见性</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#72-idempotency-与结果标识" class="nav-link">7.2 Idempotency 与结果标识</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#73-commit-与恢复进度" class="nav-link">7.3 Commit 与恢复进度</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#74-实现细节发布边界与重试依据" class="nav-link">7.4 实现细节：发布边界与重试依据</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+              </ul>
+            </li>
+        </ul>
+    </div>
+</div></div>
+                    <div class="col-md-9" role="main">
+
+<h1 id="第-7-章外部可见结果">第 7 章｜外部可见结果<a class="headerlink" href="#第-7-章外部可见结果" title="Permanent link">&para;</a></h1>
+<p>一笔支付进入消息队列。入湖作业关联了商户信息，追加一行，湖表里的笔数从 42 变成 43；风控作业也因这笔支付越过阈值，发出一条通知。两条流水线都在外部动作成功之后、记下处理完成之前崩溃。重启后，内部计数从旧 state 重新算到 43；但如果照样追加一行，湖表就经历了 <strong>42 → 43 → 44</strong>，值班人也会收到第二条通知。</p>
+<p>反过来，若总是先记下「完成」再写，崩溃发生在两步之间，重启便会跳过尚未写入的支付，湖表仍是 42。只交换两步的顺序，不能同时消除重复和遗漏。</p>
+<h2 id="71-sourcestate-与外部可见性">7.1 Source、State 与外部可见性<a class="headerlink" href="#71-sourcestate-与外部可见性" title="Permanent link">&para;</a></h2>
+<p><strong>Exactly-once 不要求计算只执行一次，而要求约定范围内的结果不因重试多生效或少生效。</strong> 这个保证分三层：</p>
+<ol>
+<li><strong>Source 可重放。</strong> 恢复时能从保存的位置续读，且所需数据仍在保留期内。两个不同位置上的重复业务事件，不会因 source 可重放而自动合并。</li>
+<li><strong>State 与输入进度一致。</strong> 恢复点要对应同一段输入：已纳入 state 的效果不能再加一遍，未纳入的工作不能被跳过。重放还应遵守原有的业务规则；若 join 在重试时任意换用更新后的商户版本，恢复机制不会替业务选回正确的版本。</li>
+<li><strong>外部结果按约定生效。</strong> 先定读者和可见边界：Iceberg 读者看到一个 table snapshot，Kafka consumer 读到已提交的消息，值班人收到通知。前两层做对了，也不能撤回已经送达的通知。</li>
+</ol>
+<p>前两层解决「从哪里接着算」，第三层解决「算过的效果要不要再交付」。<a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/connectors/datastream/guarantees/">Flink 的连接器保证</a>就把 state 更新和 sink 交付分开讨论。</p>
+<h2 id="72-idempotency-与结果标识">7.2 Idempotency 与结果标识<a class="headerlink" href="#72-idempotency-与结果标识" title="Permanent link">&para;</a></h2>
+<p><strong>Idempotency</strong> 指同一结果重复写入，不会改变写入一次后的效果。关键不是重试次数，而是目标能否认出这是同一个结果，并在写入边界上原子地处理它。</p>
+<ul>
+<li><strong>标识要稳定。</strong> 每笔支付只占一行时，可用支付事件 ID 作为唯一键，做原子的 upsert。重试可以再写同一行，不能再执行一次「笔数加一」。</li>
+<li><strong>顺序要受约束。</strong> 若允许修正结果，写入时还要比较业务版本。旧版本的重试不能盖掉新版本；同一 ID、同一版本也必须代表同一份结果。</li>
+<li><strong>去重要做到承诺的终点。</strong> 告警表只有一行，不代表收件人只收到一次。若通知服务不认稳定的请求标识，也无法查明上次发送是否已生效，那么发送成功但响应丢失后，重试可能重复，不重试可能漏发。</li>
+</ul>
+<p>逐条幂等不必等整个 batch 凑齐再发布，但读者可能先看到部分结果。若承诺一批结果一起可见，就要把原子性做到整批，而不只是每行。</p>
+<h2 id="73-commit-与恢复进度">7.3 Commit 与恢复进度<a class="headerlink" href="#73-commit-与恢复进度" title="Permanent link">&para;</a></h2>
+<p><strong>Commit</strong> 是使目标端接受一组变更的动作。协调协议可以先准备输出，使其暂时不可见，再用持久化的恢复进度决定哪些输出可以发布。每次写入用了 transaction 还不够：两次重试完全可能各提交一次。</p>
+<p>以 checkpoint 驱动的协议为例，恢复时要区分三种状态：</p>
+<ul>
+<li><strong>Checkpoint 未完成。</strong> 仅由本轮覆盖的输出不应提前对读者生效。恢复可以从较早的位置重做；暂存的文件存在，并不代表已经发布。</li>
+<li><strong>Checkpoint 已完成，目标尚未 commit。</strong> Source 恢复后未必会再读这段输入。需要从恢复点找回待提交的输出，或找回能定位这些输出的引用。</li>
+<li><strong>目标已 commit，执行者没记下成功。</strong> 需要认出历史提交，避免重新追加。依据可以是目标端可查询的 transaction 状态，也可以是随结果原子发布的提交标识；不能只看本地日志。</li>
+</ul>
+<p>这类协议用等待换取可见性保证。Checkpoint 的节奏会影响何时能提交，目标端提交或读者刷新还可能再增加等待。<a href="https://kafka.apache.org/40/streams/core-concepts/#processing-guarantees">Kafka Streams</a>提供了另一种边界：在 Kafka 内启用 exactly-once 时，可以把输入 offset、state store 更新和输出写入一起原子提交。这仍不涵盖下游另行发送的通知。</p>
+<h2 id="74-实现细节发布边界与重试依据">7.4 实现细节：发布边界与重试依据<a class="headerlink" href="#74-实现细节发布边界与重试依据" title="Permanent link">&para;</a></h2>
+<h3 id="741-apache-iceberg-的-checkpoint-与-table-snapshot">7.4.1 Apache Iceberg 的 Checkpoint 与 Table Snapshot<a class="headerlink" href="#741-apache-iceberg-的-checkpoint-与-table-snapshot" title="Permanent link">&para;</a></h3>
+<p>这里限定为 <strong>Apache Iceberg 1.10.0 中面向 Flink 1.20 的 legacy sink，走 streaming append 路径</strong>。不把下面的恢复细节套到 Sink V2，也不据此推断与 Flink 2.3 的兼容性。<a href="https://iceberg.apache.org/docs/1.10.0/flink-writes/#notes">Flink Writes</a>区分了两种 sink，并指出 successful checkpoint 和 successful Iceberg commit 是两个事件。</p>
+<ol>
+<li><strong>准备文件并保存 pending committables。</strong> Writer 在 checkpoint 时完成并上传 data files。Committer 把待提交文件的清单写成临时 manifest，在 checkpoint 的 operator state 中保存按 checkpoint ID 索引的 manifest 引用，以及原 Flink job ID。这里的 pending committables 是待发布的文件信息，不是已提交的表行。</li>
+<li><strong>收到 checkpoint 完成通知后提交。</strong> Committer 可以把截至该 checkpoint 的 pending append 一起提交。Iceberg 生成引用这些 data files 的新 table snapshot。<strong>真正推进表可见边界的是原子切换表的 metadata 指针</strong>：新 metadata 将目标 branch 指向新 snapshot。之后，刷新 metadata 并读取该 branch 最新 snapshot 的读者才会看到新行；已固定在旧 snapshot 上的查询不受影响。文件上传、写好 manifest、Flink checkpoint 完成，都不是这次切换。<a href="https://iceberg.apache.org/spec/">Iceberg Spec</a>与<a href="https://iceberg.apache.org/docs/1.10.0/reliability/">可靠性文档</a>描述了这个发布边界。</li>
+<li><strong>恢复时对照表内进度。</strong> Committer 从恢复的 operator state 找回待提交的 manifest 引用和原 job ID。它从目标 branch 的当前 snapshot 沿 parent 向前查找：对该版本写出的 snapshot，按 <code>flink.job-id</code> 和 <code>flink.operator-id</code> 识别原写入者，从最近匹配且带进度的 snapshot summary 读取 <code>flink.max-committed-checkpoint-id</code>。表的最新 snapshot 可能是别的写入者提交的，不能只看它。恢复只提交 state 中晚于已识别进度的 pending 条目；若相关 snapshot 已记录本轮进度，就不会为本轮再次追加。</li>
+</ol>
+<p>下图对照从同一个已完成的 checkpoint 恢复时，两个失败点为何有不同结果。</p>
+<div class="mermaid">sequenceDiagram
+    participant S as Flink Sink
+    participant C as Flink Checkpoint
+    participant T as Iceberg Table
+    S-&gt;&gt;S: 上传 data files，写临时 manifest
+    S-&gt;&gt;C: 保存 pending 引用和 job ID
+    C--&gt;&gt;S: Checkpoint 完成
+    alt 失败 A：尚未发布 snapshot
+        C--&gt;&gt;S: 恢复 pending committables
+        S-&gt;&gt;T: 查 snapshot history，进度未覆盖本轮
+        S-&gt;&gt;T: Commit，推进 branch snapshot
+    else 失败 B：已发布，本地未记成功
+        S-&gt;&gt;T: Commit，推进 branch snapshot
+        C--&gt;&gt;S: 恢复 pending committables
+        S-&gt;&gt;T: 查 snapshot history，进度已覆盖本轮
+        Note over S,T: 跳过已提交的条目
+    end</div>
+<p>关键在于提交进度与 table snapshot 一起发布，不依赖执行者事后再补记成功。这个机制要求能恢复原 sink state，并保留可查的提交历史和 pending 文件；过早执行 snapshot expiration 或 orphan file cleanup 会破坏这些前提。它识别的是<strong>同一写入者的 checkpoint 提交进度</strong>，不是按支付事件 ID 去重，也不保证从头新建作业后重新追加不会重复。</p>
+<h3 id="742-spark-structured-streaming-的-batch-id">7.4.2 Spark Structured Streaming 的 Batch ID<a class="headerlink" href="#742-spark-structured-streaming-的-batch-id" title="Permanent link">&para;</a></h3>
+<p>在 <strong>Spark Structured Streaming 4.0.2</strong> 的默认 micro-batch 模式中，<a href="https://spark.apache.org/docs/4.0.2/streaming/apis-on-dataframes-and-datasets.html#using-foreach-and-foreachbatch"><code>foreachBatch</code></a>把每个 batch 的输出和 <code>batchId</code> 交给自定义写入逻辑。它默认只提供 at-least-once 写入保证，不适用于 continuous processing 模式。</p>
+<p>同一查询沿用原 checkpoint 重试时，目标端可以用查询身份和 <code>batchId</code> 识别同一批。若用批次账本去重，<strong>数据写入和批次完成记录必须在目标端原子生效</strong>：部分数据写入就登记完成会漏行，整批写完再单独登记则仍可能重复。另一条路是让各行本身可以安全重试，但这不提供整批原子可见性。<code>batchId</code> 不是跨查询或重建 checkpoint 后通用的业务 ID。</p>
+<h3 id="743-flink-kafka-sink-与-read_committed">7.4.3 Flink Kafka Sink 与 <code>read_committed</code><a class="headerlink" href="#743-flink-kafka-sink-与-read_committed" title="Permanent link">&para;</a></h3>
+<p><a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/connectors/datastream/kafka/#fault-tolerance">Flink 2.3 文档中的 Kafka sink</a>在启用 checkpoint 并使用 <code>EXACTLY_ONCE</code> 时，通过 Kafka transaction 协调提交。消息到达 broker 不等于已提交。消费者使用 <a href="https://kafka.apache.org/40/configuration/consumer-configs/#isolation.level"><code>isolation.level=read_committed</code></a>，才会过滤已中止的事务记录，并且不会越过该分区尚未结束的事务去读取后面的记录。</p>
+<p>因此，producer 已经写入和 consumer 已经可读是两个时间点。同一 Kafka 集群里的不同作业要使用不同的 <code>transactionalIdPrefix</code>，避免事务彼此干扰。事务超时要为 checkpoint 和故障后恢复提交留出足够时间；未完成的事务也可能延迟后续记录对 <code>read_committed</code> 消费者的可见性。保证止于 Kafka，消费者再调用通知服务时，要另行处理那次外部动作。</p>
+<h3 id="744-risingwave-的查询与-sink-边界">7.4.4 RisingWave 的查询与 Sink 边界<a class="headerlink" href="#744-risingwave-的查询与-sink-边界" title="Permanent link">&para;</a></h3>
+<p>按 <a href="https://docs.risingwave.com/performance/troubleshoot-e2e-latency">RisingWave 的延迟文档</a>，直接用 batch query 查询 materialized view 时，更新要等相关 barrier 全局提交才可见。看板若直接查询该 view，不必再维护一条外部投递链路，但不能把 operator 已处理当作查询已可见。</p>
+<p>通过 sink 向外部系统交付则是另一条路径。此时要按具体 connector 和目标的交付、提交和读取规则判断可见性；内置查询的一致性不能替外部结果背书。</p>
+<p><a href="../00-%E5%BA%8F%E7%AB%A0/#全书总览">全书总览</a> · <a href="../06-%E6%81%A2%E5%A4%8D%E4%B8%8E%E6%89%A9%E5%AE%B9/">上一章：恢复与扩容</a> · <a href="../part-02-%E5%BA%94%E7%94%A8%E7%AF%87%E5%BA%8F%E7%AB%A0/">下一步：应用篇序章</a></p></div>
+            </div>
+        </div>
+
+        <footer class="col-md-12">
+            <hr>
+            <p>用<a href="https://www.mkdocs.org/">MkDocs</a>建立的文档。</p>
+        </footer>
+        <script src="../../js/bootstrap.bundle.min.js"></script>
+        <script>
+            var base_url = "../..",
+                shortcuts = {"help": 191, "next": 78, "previous": 80, "search": 83};
+        </script>
+        <script src="../../js/base.js"></script>
+        <script src="../../assets/mermaid.mjs" type="module"></script>
+        <script src="../../search/main.js"></script>
+
+        <div class="modal" id="mkdocs_search_modal" tabindex="-1" role="dialog" aria-labelledby="searchModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-lg">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h4 class="modal-title" id="searchModalLabel">搜索</h4>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="关闭"></button>
+            </div>
+            <div class="modal-body">
+                <p>从这里您可以搜索这些文档。在下面输入您需要搜索的内容。</p>
+                <form>
+                    <div class="form-group">
+                        <input type="search" class="form-control" placeholder="搜索..." id="mkdocs-search-query" title="在此输入搜索内容">
+                    </div>
+                </form>
+                <div id="mkdocs-search-results" data-no-results-text="没有搜索到结果"></div>
+            </div>
+            <div class="modal-footer">
+            </div>
+        </div>
+    </div>
+</div><div class="modal" id="mkdocs_keyboard_modal" tabindex="-1" role="dialog" aria-labelledby="keyboardModalLabel" aria-hidden="true">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h4 class="modal-title" id="keyboardModalLabel">键盘热键</h4>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="关闭"></button>
+            </div>
+            <div class="modal-body">
+              <table class="table">
+                <thead>
+                  <tr>
+                    <th style="width: 20%;">键</th>
+                    <th>动作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td class="help shortcut"><kbd>?</kbd></td>
+                    <td>打开这个帮助</td>
+                  </tr>
+                  <tr>
+                    <td class="next shortcut"><kbd>n</kbd></td>
+                    <td>下一页面</td>
+                  </tr>
+                  <tr>
+                    <td class="prev shortcut"><kbd>p</kbd></td>
+                    <td>上一页面</td>
+                  </tr>
+                  <tr>
+                    <td class="search shortcut"><kbd>s</kbd></td>
+                    <td>搜索</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="modal-footer">
+            </div>
+        </div>
+    </div>
+</div>
+
+    </body>
+</html>

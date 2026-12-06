@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="zh_Hans_CN" data-bs-theme="light">
+    <head>
+        <meta charset="utf-8">
+        <meta http-equiv="X-UA-Compatible" content="IE=edge">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        
+        
+        <link rel="canonical" href="https://towardsyou.github.io/books/stream-processing/08-%E5%AE%9E%E6%97%B6%E7%9C%8B%E6%9D%BF/">
+        <link rel="shortcut icon" href="../../img/favicon.ico">
+        <title>第 8 章｜看板新鲜度与窗口修正 - Towardsyou 的书架</title>
+        <link href="../../css/bootstrap.min.css" rel="stylesheet">
+        <link href="../../css/fontawesome.min.css" rel="stylesheet">
+        <link href="../../css/brands.min.css" rel="stylesheet">
+        <link href="../../css/solid.min.css" rel="stylesheet">
+        <link href="../../css/v4-font-face.min.css" rel="stylesheet">
+        <link href="../../css/base.css" rel="stylesheet"> 
+    </head>
+
+    <body>
+        <div class="navbar fixed-top navbar-expand-lg navbar-dark bg-primary">
+            <div class="container">
+                <a class="navbar-brand" href="../..">Towardsyou 的书架</a>
+                <!-- Expander button -->
+                <button type="button" class="navbar-toggler" data-bs-toggle="collapse" data-bs-target="#navbar-collapse" aria-controls="navbar-collapse" aria-expanded="false" aria-label="Toggle navigation">
+                    <span class="navbar-toggler-icon"></span>
+                </button>
+
+                <!-- Expanded navigation -->
+                <div id="navbar-collapse" class="navbar-collapse collapse">
+
+                    <ul class="nav navbar-nav ms-md-auto">
+                        <li class="nav-item">
+                            <a href="#" class="nav-link" data-bs-toggle="modal" data-bs-target="#mkdocs_search_modal">
+                                <i class="fa fa-search"></i> 搜索
+                            </a>
+                        </li>
+                            <li class="nav-item">
+                                <a href="https://github.com/Towardsyou/practice/edit/master/docs/stream-processing/08-实时看板.md" class="nav-link">在Towardsyou/practice上编辑
+                                    </a>
+                            </li>
+                    </ul>
+                </div>
+            </div>
+        </div>
+
+        <div class="container">
+            <div class="row">
+                    <div class="col-md-3"><div class="navbar-expand-md bs-sidebar hidden-print affix" role="complementary">
+    <div class="navbar-header">
+        <button type="button" class="navbar-toggler collapsed" data-bs-toggle="collapse" data-bs-target="#toc-collapse" title="目录">
+            <span class="fa fa-angle-down"></span>
+        </button>
+    </div>
+
+    
+    <div id="toc-collapse" class="navbar-collapse collapse card bg-body-tertiary">
+        <ul class="nav flex-column">
+            
+            <li class="nav-item" data-bs-level="1"><a href="#第-8-章看板新鲜度与窗口修正" class="nav-link">第 8 章｜看板新鲜度与窗口修正</a>
+              <ul class="nav flex-column">
+            <li class="nav-item" data-bs-level="2"><a href="#81-显示延迟的时间轴" class="nav-link">8.1 显示延迟的时间轴</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#82-接收规则与-stable-window-key" class="nav-link">8.2 接收规则与 Stable Window Key</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#83-结果交付的成本" class="nav-link">8.3 结果交付的成本</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#84-新鲜度与写入验收" class="nav-link">8.4 新鲜度与写入验收</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+              </ul>
+            </li>
+        </ul>
+    </div>
+</div></div>
+                    <div class="col-md-9" role="main">
+
+<h1 id="第-8-章看板新鲜度与窗口修正">第 8 章｜看板新鲜度与窗口修正<a class="headerlink" href="#第-8-章看板新鲜度与窗口修正" title="Permanent link">&para;</a></h1>
+<p>10:05，华东区看板首次显示 <strong>42</strong> 笔支付，统计的是 Event Time 落在 [10:00, 10:05) 的记录。10:07:10，引擎读到一笔 10:02 发生、尚未计入的支付。看板每 30 秒查询一次：是在 10:07:30 显示 <strong>43</strong>，还是等到 10:08:00 的下一次刷新？两种做法都可能算对，区别在于运营何时看到修正。</p>
+<ul>
+<li><strong>首次可见</strong>：页面第一次显示该 window 的值。本例在 10:05 看到 42，但它是暂估值。</li>
+<li><strong>迟到修正</strong>：仍被接纳的晚到记录更新同一行，42 + 1 = 43，而不是新增一行让页面求和。</li>
+<li><strong>封定</strong>：按线上规则停止修正。若约定按 window 保留期限接收、Watermark 到 10:08 才封定，则这笔在进度越界前已接纳的支付会留在最终的 43 里。Watermark 是 Event Time 的进度信号，不是墙钟闹钟；封定也不保证所有支付都已到齐。</li>
+<li><strong>可接受延迟</strong>：先指定起点、终点和统计口径。这里把「窗末后 30 秒内看到暂估值」和「被接纳的晚到支付从引擎读到页面显示，p95 不超过 60 秒」定为示例业务目标，不是引擎跑分。</li>
+</ul>
+<h2 id="81-显示延迟的时间轴">8.1 显示延迟的时间轴<a class="headerlink" href="#81-显示延迟的时间轴" title="Permanent link">&para;</a></h2>
+<p>沿同一笔支付记录四个时刻：<strong>10:02:00 发生 → 10:07:10 被 source 读入 → 10:07:12 结果可查 → 10:07:30 页面显示</strong>。假设时钟可比，查询和渲染耗时忽略不计。</p>
+<ul>
+<li><strong>Event Time 到显示</strong>是 5 分 30 秒，包含进入引擎前的 5 分 10 秒。仅看这一段总耗时，不能断定作业处理慢。</li>
+<li><strong>进入引擎到显示</strong>是 20 秒：2 秒到结果可查，另有 18 秒是<strong>刷新等待</strong>。结果可查指读端已经能取到新值，不是 operator 刚算完。</li>
+<li>若合并发布让 43 到 <strong>10:07:40</strong> 才可查，10:07:30 仍看到 42，10:08:00 才看到 43。进入引擎到显示变为 50 秒，其中刷新等待为 20 秒。只晚发布 28 秒，却整整晚了一轮显示。</li>
+</ul>
+<h2 id="82-接收规则与-stable-window-key">8.2 接收规则与 Stable Window Key<a class="headerlink" href="#82-接收规则与-stable-window-key" title="Permanent link">&para;</a></h2>
+<p>先定哪些迟到记录参与计算，再选何时发结果。沿用<a href="../03-%E7%BB%93%E6%9E%9C%E6%97%B6%E6%9C%BA/">第 3 章</a>的区分：提前发布、停止接收和清理 state 不必同时发生。要明确是按记录时间戳过滤，还是按所属 window 的保留期限判断；超过接收边界的记录可归档用于对账，不再偷偷改线上封定值。只展示封定值也可以，但要接受首个数字更晚，不能同时承诺窗末就有暂估值。</p>
+<p>用 <strong>stable window key</strong>（稳定的结果键）定位同一行：区域、window start 和 window end。固定分窗的时区与边界；重试和迟到修正都用同一个键。发布累计值时，sink 应做 upsert，即同键存在就更新，否则插入。相同版本重试不能多加一次，乱序交付时也不能让旧版 42 覆盖新版 43。结果键并不负责去重输入支付；外部提交和重放的边界见<a href="../07-%E5%A4%96%E9%83%A8%E5%8F%AF%E8%A7%81%E7%BB%93%E6%9E%9C/">第 7 章</a>。</p>
+<h2 id="83-结果交付的成本">8.3 结果交付的成本<a class="headerlink" href="#83-结果交付的成本" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>Per-update</strong>：每次聚合值变化就交给 sink。发布端少等一轮，但热键频繁改写会增加 sink 的写入和提交压力；页面仍可能在两次查询之间跳过中间值。</li>
+<li><strong>合并 window 更新</strong>：在发布周期内，每个键只交付最新累计值。同一键变化 N 次，可以把 N 次逻辑写入降为一次，但只在发布端合并并不会省掉前面的聚合计算。周期越长，越容易错过页面刷新。Siddhi 5.1 的 <a href="https://siddhi.io/en/v5.1/docs/query-guide/#output-rate-limiting">Output Rate Limiting</a> 是把发出频率放在查询输出端控制的对照。</li>
+<li><strong>查询内置 Materialized View</strong>：引擎持续维护可查询的聚合结果，页面直接读，不再为看板另写一份外部表。计算和 state 维护还在；开销落在引擎的提交与查询服务上，查询并发和刷新频率仍要计入预算。多个页面若反复查同一批区域和 window，可以共用一次查询结果，但缓存保留时间也要算进显示延迟。<a href="https://docs.risingwave.com/performance/troubleshoot-e2e-latency#materialized-views-vs-sink-latency">RisingWave 的文档</a>说明，Materialized View 更新要等相应 barrier 全局提交后才对 batch query 可见；提交后还要等页面来查。</li>
+</ul>
+<p>执行节奏和出数语义是两件事。<a href="https://spark.apache.org/docs/4.0.2/streaming/apis-on-dataframes-and-datasets.html#output-modes">Spark Structured Streaming 4.0.2</a> 默认用 micro-batch，并非只有这一种执行模式。对带 Watermark 的 Event Time window 聚合，默认执行模式下，<strong>Update</strong> 每批输出有变化的行，不是每条支付都写一次；<strong>Append</strong> 等该行封定后追加，不先发 42 再发 43。选 Update 还要核对 sink 能否应用更新。<a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/concepts/sql-table-concepts/dynamic_tables/">Flink 2.3 的 dynamic table</a>可用带唯一键的 upsert stream 表达变化；这定义了接收方如何应用 43，不等于保证何时对外可查。</p>
+<h2 id="84-新鲜度与写入验收">8.4 新鲜度与写入验收<a class="headerlink" href="#84-新鲜度与写入验收" title="Permanent link">&para;</a></h2>
+<ol>
+<li><strong>核对接收与显示顺序。</strong> 重放同一批支付，固定时间戳、刷新时刻和进度推进顺序；确认那笔晚到支付在两种模式下都被接纳，再推进 Watermark 到封定边界。提前发布模式应看到 42 → 43，封定发布模式应从无结果直接到 43。另起一轮、从相同初始状态重放，把同一笔支付移到封定后才投递，确认只走约定的对账路径。</li>
+<li><strong>分别计时与计数。</strong> 在相同输入和查询负载下，比较 per-update 与合并发布。记下 source 读入、读端首次可查和页面显示的时刻；首次可见单独统计，对被接纳的修正算引擎读入到显示的 p95（第 95 百分位）。若中间值被合并，以首次显示已包含该笔支付的版本为准，超过验收时限仍未显示的单列为未达标，不用只统计成功样本的 p95 来宣布通过。同时记录落库行更新次数、提交批次和查询耗时；不能把一次批量提交当作只改一行。</li>
+<li><strong>保留定位证据。</strong> 若 43 已可查但页面仍显示 42，先查刷新或缓存；若读端也没有 43，再核对接收边界、计算进度与提交。沿这组时间戳进入<a href="../11-%E7%BB%93%E6%9E%9C%E5%8F%98%E6%85%A2%E6%88%96%E5%81%9C%E6%9B%B4/">第 11 章：结果变慢或停更</a>，不要只凭页面停更就判断作业卡住。</li>
+</ol>
+<p><a href="../00-%E5%BA%8F%E7%AB%A0/#全书总览">全书总览</a> · <a href="../part-02-%E5%BA%94%E7%94%A8%E7%AF%87%E5%BA%8F%E7%AB%A0/">应用篇序章</a> · <a href="../07-%E5%A4%96%E9%83%A8%E5%8F%AF%E8%A7%81%E7%BB%93%E6%9E%9C/">上一章：外部可见结果</a> · <a href="../09-%E5%AE%9E%E6%97%B6%E5%91%8A%E8%AD%A6/">下一章：实时告警</a></p></div>
+            </div>
+        </div>
+
+        <footer class="col-md-12">
+            <hr>
+            <p>用<a href="https://www.mkdocs.org/">MkDocs</a>建立的文档。</p>
+        </footer>
+        <script src="../../js/bootstrap.bundle.min.js"></script>
+        <script>
+            var base_url = "../..",
+                shortcuts = {"help": 191, "next": 78, "previous": 80, "search": 83};
+        </script>
+        <script src="../../js/base.js"></script>
+        <script src="../../assets/mermaid.mjs" type="module"></script>
+        <script src="../../search/main.js"></script>
+
+        <div class="modal" id="mkdocs_search_modal" tabindex="-1" role="dialog" aria-labelledby="searchModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-lg">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h4 class="modal-title" id="searchModalLabel">搜索</h4>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="关闭"></button>
+            </div>
+            <div class="modal-body">
+                <p>从这里您可以搜索这些文档。在下面输入您需要搜索的内容。</p>
+                <form>
+                    <div class="form-group">
+                        <input type="search" class="form-control" placeholder="搜索..." id="mkdocs-search-query" title="在此输入搜索内容">
+                    </div>
+                </form>
+                <div id="mkdocs-search-results" data-no-results-text="没有搜索到结果"></div>
+            </div>
+            <div class="modal-footer">
+            </div>
+        </div>
+    </div>
+</div><div class="modal" id="mkdocs_keyboard_modal" tabindex="-1" role="dialog" aria-labelledby="keyboardModalLabel" aria-hidden="true">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h4 class="modal-title" id="keyboardModalLabel">键盘热键</h4>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="关闭"></button>
+            </div>
+            <div class="modal-body">
+              <table class="table">
+                <thead>
+                  <tr>
+                    <th style="width: 20%;">键</th>
+                    <th>动作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td class="help shortcut"><kbd>?</kbd></td>
+                    <td>打开这个帮助</td>
+                  </tr>
+                  <tr>
+                    <td class="next shortcut"><kbd>n</kbd></td>
+                    <td>下一页面</td>
+                  </tr>
+                  <tr>
+                    <td class="prev shortcut"><kbd>p</kbd></td>
+                    <td>上一页面</td>
+                  </tr>
+                  <tr>
+                    <td class="search shortcut"><kbd>s</kbd></td>
+                    <td>搜索</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="modal-footer">
+            </div>
+        </div>
+    </div>
+</div>
+
+    </body>
+</html>

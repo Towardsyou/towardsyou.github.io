@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="zh_Hans_CN" data-bs-theme="light">
+    <head>
+        <meta charset="utf-8">
+        <meta http-equiv="X-UA-Compatible" content="IE=edge">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        
+        
+        <link rel="canonical" href="https://towardsyou.github.io/books/stream-processing/04-%E8%83%8C%E5%8E%8B%E4%B8%8E%E6%B5%81%E9%87%8F%E6%8E%A7%E5%88%B6/">
+        <link rel="shortcut icon" href="../../img/favicon.ico">
+        <title>第 4 章｜背压与流量控制 - Towardsyou 的书架</title>
+        <link href="../../css/bootstrap.min.css" rel="stylesheet">
+        <link href="../../css/fontawesome.min.css" rel="stylesheet">
+        <link href="../../css/brands.min.css" rel="stylesheet">
+        <link href="../../css/solid.min.css" rel="stylesheet">
+        <link href="../../css/v4-font-face.min.css" rel="stylesheet">
+        <link href="../../css/base.css" rel="stylesheet"> 
+    </head>
+
+    <body>
+        <div class="navbar fixed-top navbar-expand-lg navbar-dark bg-primary">
+            <div class="container">
+                <a class="navbar-brand" href="../..">Towardsyou 的书架</a>
+                <!-- Expander button -->
+                <button type="button" class="navbar-toggler" data-bs-toggle="collapse" data-bs-target="#navbar-collapse" aria-controls="navbar-collapse" aria-expanded="false" aria-label="Toggle navigation">
+                    <span class="navbar-toggler-icon"></span>
+                </button>
+
+                <!-- Expanded navigation -->
+                <div id="navbar-collapse" class="navbar-collapse collapse">
+
+                    <ul class="nav navbar-nav ms-md-auto">
+                        <li class="nav-item">
+                            <a href="#" class="nav-link" data-bs-toggle="modal" data-bs-target="#mkdocs_search_modal">
+                                <i class="fa fa-search"></i> 搜索
+                            </a>
+                        </li>
+                            <li class="nav-item">
+                                <a href="https://github.com/Towardsyou/practice/edit/master/docs/stream-processing/04-背压与流量控制.md" class="nav-link">在Towardsyou/practice上编辑
+                                    </a>
+                            </li>
+                    </ul>
+                </div>
+            </div>
+        </div>
+
+        <div class="container">
+            <div class="row">
+                    <div class="col-md-3"><div class="navbar-expand-md bs-sidebar hidden-print affix" role="complementary">
+    <div class="navbar-header">
+        <button type="button" class="navbar-toggler collapsed" data-bs-toggle="collapse" data-bs-target="#toc-collapse" title="目录">
+            <span class="fa fa-angle-down"></span>
+        </button>
+    </div>
+
+    
+    <div id="toc-collapse" class="navbar-collapse collapse card bg-body-tertiary">
+        <ul class="nav flex-column">
+            
+            <li class="nav-item" data-bs-level="1"><a href="#第-4-章背压与流量控制" class="nav-link">第 4 章｜背压与流量控制</a>
+              <ul class="nav flex-column">
+            <li class="nav-item" data-bs-level="2"><a href="#41-backpressure-与积压转移" class="nav-link">4.1 Backpressure 与积压转移</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#42-buffer-容量与长期吞吐" class="nav-link">4.2 Buffer 容量与长期吞吐</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#43-实现细节flow-control-的计量边界" class="nav-link">4.3 实现细节：Flow Control 的计量边界</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+              </ul>
+            </li>
+        </ul>
+    </div>
+</div></div>
+                    <div class="col-md-9" role="main">
+
+<h1 id="第-4-章背压与流量控制">第 4 章｜背压与流量控制<a class="headerlink" href="#第-4-章背压与流量控制" title="Permanent link">&para;</a></h1>
+<p>支付事件到达后，入湖管道清洗订单、关联商户维表，再写入数据湖。假设维表关联不丢行也不扩行，每条输入对应一条待写记录；前面的计算够快，写入端持续只能完成 <strong>4,000 条/秒</strong>。现在上游以 <strong>6,000 条/秒</strong> 提供数据。为方便手算，把写入前的等待简化为一个起初为空、能放 10,000 条的队列，忽略其他在途数据和批次开销。</p>
+<ul>
+<li>队列没满时，每秒多进 2,000 条。第 3 秒末积了 6,000 条，第 5 秒末正好积满 10,000 条。</li>
+<li>如果高峰只持续 3 秒，之后输入回落到 3,000 条/秒，写入端每秒能多消化 1,000 条，已有的 6,000 条积压再过 6 秒就能清空。</li>
+<li>如果 6,000 条/秒一直不降，队列满后，写完一条才腾出一个位置。每秒仍有 2,000 条无法进入这个队列；把容量翻倍，也只是把填满的时刻从第 5 秒推迟到第 10 秒。</li>
+</ul>
+<p><strong>缓冲能吸收突发，不能弥补持续的吞吐缺口。</strong> 突发过后，输入要低于处理能力才有余量追赶；回落到恰好 4,000 条/秒，只能不再增加积压，不能清掉已有积压。</p>
+<h2 id="41-backpressure-与积压转移">4.1 Backpressure 与积压转移<a class="headerlink" href="#41-backpressure-与积压转移" title="Permanent link">&para;</a></h2>
+<p><strong>Backpressure</strong> 是下游的接收能力反过来约束上游生产的机制。<strong>Flow control</strong> 的范围更广：既包括这种由下游反馈驱动的减速，也包括事先限定一次能取多少数据。</p>
+<p>下图用常驻流水线区分数据的传播方向和减速的传播方向：</p>
+<div class="mermaid">flowchart LR
+    A[Source] --&gt; B[Join] --&gt; C[Sink]
+    C -. 输出容量不足 .-&gt; B
+    B -. 减少取数 .-&gt; A</div>
+<p>实线是数据，虚线是反向约束，不一定是一条显式的控制消息。各段还有空位时，上游可以暂时照常运行；空位逐段耗尽，减速才会传到 source（负责接入数据的环节）。</p>
+<p>让上游照读照算、把写不完的数据都留在内存里，不会让 sink（负责对外交付结果的环节）写得更快。把 buffer 设成有界也只解决了一半：填满之后还要决定是等待、拒绝，还是丢弃。对于要完整入湖的订单，静默丢弃不能当作正常的减速办法。</p>
+<ul>
+<li><strong>可延后读取的 source</strong>：Kafka 生产者若继续按原速写入，source 减慢读取后，增长的积压主要留在 Kafka。能否完整追赶，取决于源端容量和保留期限是否覆盖等待所需的空间和时间。</li>
+<li><strong>不能暂停、也没有可靠留存的推送端</strong>：减慢消费不等于减慢生产。接不住时，需要事先约定拒绝和重试，或在引擎前增加可靠的缓冲层。</li>
+</ul>
+<p><strong>保护作业内存，不等于守住端到端延迟。</strong> 数据留在 source 里等，依然算在从产生到交付的耗时里。</p>
+<h2 id="42-buffer-容量与长期吞吐">4.2 Buffer 容量与长期吞吐<a class="headerlink" href="#42-buffer-容量与长期吞吐" title="Permanent link">&para;</a></h2>
+<p>短时高峰可以用 buffer 吸收；持续超载只能靠缩小输入与处理能力的差距。按净流入量估算容量时，还要检查排队耗时是否符合业务目标：看板晚更新和风险告警晚到，即使积压条数相同，代价也不同。</p>
+<ul>
+<li><strong>短时高峰</strong>：容量太小，瞬时波动就可能迫使上游频繁停等；容量更大，可以平滑波动，但也允许更多数据在作业内排队。章首的 10,000 条是手算用的记录数；实际的内存预算还要考虑记录大小及其波动。</li>
+<li><strong>持续超载</strong>：需要提高真正瓶颈的处理能力、减少瓶颈上的工作量，或减少业务输入。如果入湖目标本身限流，扩订单清洗、维表关联等前段，只会让记录更快到达等待的位置，不会提高入湖完成速率。</li>
+</ul>
+<p>判断是否追上，不要只看 source 读取速率。把上游未读量、入湖完成速率和最老待处理数据的年龄放在同一时间轴上：未读量仍在涨，说明作业内不再增长的积压可能只是转移到了上游；未读量回落且最老数据逐渐变新，才有追上的证据。</p>
+<h2 id="43-实现细节flow-control-的计量边界">4.3 实现细节：Flow Control 的计量边界<a class="headerlink" href="#43-实现细节flow-control-的计量边界" title="Permanent link">&para;</a></h2>
+<p>同一条入湖管道都可能表现为「source 少读了」，但限制可能落在一条网络 channel、相邻执行单元、一轮 micro-batch，或尚未确认的输入上。<strong>这些机制计量的不是同一种数据，也都不是以端到端的每秒完成条数直接发放额度。</strong></p>
+<h3 id="431-flink-23network-buffer-credit">4.3.1 Flink 2.3：Network Buffer Credit<a class="headerlink" href="#431-flink-23network-buffer-credit" title="Permanent link">&para;</a></h3>
+<p>Flink 的 <a href="https://flink.apache.org/2019/06/05/a-deep-dive-into-flinks-network-stack/#credit-based-flow-control">credit-based flow control</a> 在远程数据交换的逻辑 channel 粒度工作。接收端用可用的 <a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/deployment/memory/network_mem_tuning/">network buffer</a> 提供 credit；发送端每发送一个数据 buffer 就消耗一个 credit。额度用完，只暂停该 channel 的数据 buffer 发送；同一物理连接上的其他 channel 若仍有额度，不因此停发。若发送侧的输出 buffer 也填满，压力才进一步限制上游 task 生产。<strong>一个 credit 对应一个 buffer，不是一条订单。</strong></p>
+<h3 id="432-spark-structured-streaming-402kafka-offset-上限">4.3.2 Spark Structured Streaming 4.0.2：Kafka Offset 上限<a class="headerlink" href="#432-spark-structured-streaming-402kafka-offset-上限" title="Permanent link">&para;</a></h3>
+<p>对默认的 micro-batch 执行，<a href="https://spark.apache.org/docs/4.0.2/streaming/structured-streaming-kafka-integration.html">Kafka source 的 <code>maxOffsetsPerTrigger</code></a> 限制每次 trigger 选入的 offset 总量，并按各 Kafka partition 的可用数据量分配。它是读取上限，不是与下游协商出的额度，也不保证每轮都取满。写入变慢会拖长 batch；即使每轮选入同样多的 offset，单位时间完成的量也会下降。这个选项不限定数据字节数，也不能用来概括其他 source 或 Spark 的 <a href="https://spark.apache.org/docs/4.0.2/streaming/performance-tips.html#continuous-processing">Continuous Processing 模式</a>。</p>
+<h3 id="433-risingwaveactor-间的-bounded-channel">4.3.3 RisingWave：Actor 间的 Bounded Channel<a class="headerlink" href="#433-risingwaveactor-间的-bounded-channel" title="Permanent link">&para;</a></h3>
+<p><a href="https://docs.risingwave.com/performance/workload-analysis#backpressure-propagation-between-actors">RisingWave 的工作负载文档</a>描述了相邻 actor（并行执行单元）之间的 bounded channel。下游消费慢，channel 填满，上游 actor 等待发送，暂停从它自己的上游取数据；等待可以逐级传到 source。<strong>这里限制的是相邻 actor 之间可排队的数据</strong>，不是给全作业反复划定一轮输入。文档说明了传播边界，不意味着其网络协议与 Flink 相同。</p>
+<h3 id="434-apache-storm-283outstanding-tuple">4.3.4 Apache Storm 2.8.3：Outstanding Tuple<a class="headerlink" href="#434-apache-storm-283outstanding-tuple" title="Permanent link">&para;</a></h3>
+<p><a href="https://storm.apache.org/releases/2.8.3/Metrics.html#__skipped-max-spout-ms">Storm 的指标文档</a>区分两种 spout（负责发出输入的执行单元）等待：<code>__skipped-max-spout-ms</code> 记录尚未确认的 tuple 达到 <code>topology.max.spout.pending</code> 限制而暂停的时间；<code>__skipped-backpressure-ms</code> 记录因下游队列过满而暂停的时间。前者数的是仍待确认的输入，不是某条 channel 还剩多少空间；两者都能让 spout 少发，但等待的解除条件不同。</p>
+<p>在常驻流水线里，拥堵不只推迟结果，还可能拖慢协调恢复点的控制消息。下一章讨论这种等待如何影响 checkpoint。</p>
+<p><a href="../00-%E5%BA%8F%E7%AB%A0/#全书总览">全书总览</a> · <a href="../03-%E7%BB%93%E6%9E%9C%E6%97%B6%E6%9C%BA/">上一章：结果时机</a> · <a href="../05-%E4%B8%80%E8%87%B4%E5%BF%AB%E7%85%A7%E4%B8%8E%E6%8B%A5%E5%A0%B5/">下一章：一致快照与拥堵</a></p></div>
+            </div>
+        </div>
+
+        <footer class="col-md-12">
+            <hr>
+            <p>用<a href="https://www.mkdocs.org/">MkDocs</a>建立的文档。</p>
+        </footer>
+        <script src="../../js/bootstrap.bundle.min.js"></script>
+        <script>
+            var base_url = "../..",
+                shortcuts = {"help": 191, "next": 78, "previous": 80, "search": 83};
+        </script>
+        <script src="../../js/base.js"></script>
+        <script src="../../assets/mermaid.mjs" type="module"></script>
+        <script src="../../search/main.js"></script>
+
+        <div class="modal" id="mkdocs_search_modal" tabindex="-1" role="dialog" aria-labelledby="searchModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-lg">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h4 class="modal-title" id="searchModalLabel">搜索</h4>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="关闭"></button>
+            </div>
+            <div class="modal-body">
+                <p>从这里您可以搜索这些文档。在下面输入您需要搜索的内容。</p>
+                <form>
+                    <div class="form-group">
+                        <input type="search" class="form-control" placeholder="搜索..." id="mkdocs-search-query" title="在此输入搜索内容">
+                    </div>
+                </form>
+                <div id="mkdocs-search-results" data-no-results-text="没有搜索到结果"></div>
+            </div>
+            <div class="modal-footer">
+            </div>
+        </div>
+    </div>
+</div><div class="modal" id="mkdocs_keyboard_modal" tabindex="-1" role="dialog" aria-labelledby="keyboardModalLabel" aria-hidden="true">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h4 class="modal-title" id="keyboardModalLabel">键盘热键</h4>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="关闭"></button>
+            </div>
+            <div class="modal-body">
+              <table class="table">
+                <thead>
+                  <tr>
+                    <th style="width: 20%;">键</th>
+                    <th>动作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td class="help shortcut"><kbd>?</kbd></td>
+                    <td>打开这个帮助</td>
+                  </tr>
+                  <tr>
+                    <td class="next shortcut"><kbd>n</kbd></td>
+                    <td>下一页面</td>
+                  </tr>
+                  <tr>
+                    <td class="prev shortcut"><kbd>p</kbd></td>
+                    <td>上一页面</td>
+                  </tr>
+                  <tr>
+                    <td class="search shortcut"><kbd>s</kbd></td>
+                    <td>搜索</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="modal-footer">
+            </div>
+        </div>
+    </div>
+</div>
+
+    </body>
+</html>

@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="zh_Hans_CN" data-bs-theme="light">
+    <head>
+        <meta charset="utf-8">
+        <meta http-equiv="X-UA-Compatible" content="IE=edge">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        
+        
+        <link rel="canonical" href="https://towardsyou.github.io/books/stream-processing/part-03-%E6%8E%92%E9%9A%9C%E7%AF%87%E5%BA%8F%E7%AB%A0/">
+        <link rel="shortcut icon" href="../../img/favicon.ico">
+        <title>第三部分序章｜流任务的诊断路径与观测信号 - Towardsyou 的书架</title>
+        <link href="../../css/bootstrap.min.css" rel="stylesheet">
+        <link href="../../css/fontawesome.min.css" rel="stylesheet">
+        <link href="../../css/brands.min.css" rel="stylesheet">
+        <link href="../../css/solid.min.css" rel="stylesheet">
+        <link href="../../css/v4-font-face.min.css" rel="stylesheet">
+        <link href="../../css/base.css" rel="stylesheet"> 
+    </head>
+
+    <body>
+        <div class="navbar fixed-top navbar-expand-lg navbar-dark bg-primary">
+            <div class="container">
+                <a class="navbar-brand" href="../..">Towardsyou 的书架</a>
+                <!-- Expander button -->
+                <button type="button" class="navbar-toggler" data-bs-toggle="collapse" data-bs-target="#navbar-collapse" aria-controls="navbar-collapse" aria-expanded="false" aria-label="Toggle navigation">
+                    <span class="navbar-toggler-icon"></span>
+                </button>
+
+                <!-- Expanded navigation -->
+                <div id="navbar-collapse" class="navbar-collapse collapse">
+
+                    <ul class="nav navbar-nav ms-md-auto">
+                        <li class="nav-item">
+                            <a href="#" class="nav-link" data-bs-toggle="modal" data-bs-target="#mkdocs_search_modal">
+                                <i class="fa fa-search"></i> 搜索
+                            </a>
+                        </li>
+                            <li class="nav-item">
+                                <a href="https://github.com/Towardsyou/practice/edit/master/docs/stream-processing/part-03-排障篇序章.md" class="nav-link">在Towardsyou/practice上编辑
+                                    </a>
+                            </li>
+                    </ul>
+                </div>
+            </div>
+        </div>
+
+        <div class="container">
+            <div class="row">
+                    <div class="col-md-3"><div class="navbar-expand-md bs-sidebar hidden-print affix" role="complementary">
+    <div class="navbar-header">
+        <button type="button" class="navbar-toggler collapsed" data-bs-toggle="collapse" data-bs-target="#toc-collapse" title="目录">
+            <span class="fa fa-angle-down"></span>
+        </button>
+    </div>
+
+    
+    <div id="toc-collapse" class="navbar-collapse collapse card bg-body-tertiary">
+        <ul class="nav flex-column">
+            
+            <li class="nav-item" data-bs-level="1"><a href="#第三部分序章流任务的诊断路径与观测信号" class="nav-link">第三部分序章｜流任务的诊断路径与观测信号</a>
+              <ul class="nav flex-column">
+            <li class="nav-item" data-bs-level="2"><a href="#从瓶颈到故障症状" class="nav-link">从瓶颈到故障症状</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#故障分类与指标对照" class="nav-link">故障分类与指标对照</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+              </ul>
+            </li>
+        </ul>
+    </div>
+</div></div>
+                    <div class="col-md-9" role="main">
+
+<h1 id="第三部分序章流任务的诊断路径与观测信号">第三部分序章｜流任务的诊断路径与观测信号<a class="headerlink" href="#第三部分序章流任务的诊断路径与观测信号" title="Permanent link">&para;</a></h1>
+<p>看板十分钟没变，作业却还在运行。<strong>先确认哪条业务承诺没兑现，再定位是哪段链路没推进。</strong> 积压最大的地方不一定就是瓶颈。</p>
+<h2 id="从瓶颈到故障症状">从瓶颈到故障症状<a class="headerlink" href="#从瓶颈到故障症状" title="Permanent link">&para;</a></h2>
+<p>例如在使用 aligned checkpoint 的流水线里，sink 限流可能沿链路传导：</p>
+<div class="mermaid">flowchart LR
+    A[目标端限流] --&gt; B[待写队列积压]
+    B --&gt; C[结果可见变慢]
+    B --&gt; D[Backpressure 传到上游]
+    D --&gt; E[Checkpoint 等待变长]</div>
+<p>别急着把多个症状当成多个故障。取同一个时间段，对照输入位置、计算进度和目标端已提交范围。<strong>处理进度、事件时间和恢复点各自回答不同的问题。</strong></p>
+<h2 id="故障分类与指标对照">故障分类与指标对照<a class="headerlink" href="#故障分类与指标对照" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong><a href="../11-%E7%BB%93%E6%9E%9C%E5%8F%98%E6%85%A2%E6%88%96%E5%81%9C%E6%9B%B4/">第 11 章 · 结果变慢或停更</a></strong></li>
+<li><strong>区分：</strong> 源头没新数据，还是有数据却没有新结果？再查是计算跟不上、事件时间停滞，还是结果尚未提交或读出。</li>
+<li><strong>证据：</strong> 对照各分区的生产速率和消费积压、处理速率、水位线（watermark）和结果可见时间。</li>
+<li><strong>回看：</strong> 第 3–4 章的结果时机与背压；第 8 章的看板新鲜度。</li>
+<li><strong><a href="../12-%E7%8A%B6%E6%80%81%E5%A2%9E%E9%95%BF%E4%B8%8ECheckpoint/">第 12 章 · 状态增长与 Checkpoint</a></strong></li>
+<li><strong>区分：</strong> 状态留得太久或热点集中，还是快照在等对齐或写入存储？</li>
+<li><strong>证据：</strong> 看各任务的状态大小，拆开屏障到达前的等待、对齐和写入耗时；调整后比较快照与恢复耗时。</li>
+<li><strong>回看：</strong> 第 2、5–6 章的状态、快照和恢复；第 9–10 章的告警状态与流式关联。</li>
+<li><strong><a href="../13-%E7%BB%93%E6%9E%9C%E5%BC%82%E5%B8%B8%E4%B8%8E%E6%81%A2%E5%A4%8D%E5%A4%B1%E8%B4%A5/">第 13 章 · 结果异常与恢复失败</a></strong></li>
+<li><strong>运行中就算错：</strong> 先核对迟到处理、关联版本与业务规则，不把所有漏数归因于重放。</li>
+<li><strong>重启后才出错：</strong> 对照恢复点、输入位置和已提交范围，区分正常重放、重复副作用和实际漏数。</li>
+<li><strong>恢复不了怎么办：</strong> 检查输入日志是否还在、旧状态是否兼容。保留现有恢复点，再判断能否回滚，或从仍可读的历史数据重建。</li>
+<li><strong>回看：</strong> 第 6–7 章的恢复与外部结果；第 9–10 章的通知去重和入湖对账。</li>
+<li><strong><a href="../14-%E5%B8%B8%E7%94%A8%E6%8C%87%E6%A0%87%E4%B8%8E%E6%95%85%E9%9A%9C%E8%A1%A8%E7%8E%B0/">第 14 章 · 常用指标与故障表现</a></strong></li>
+<li><strong>先认指标：</strong> 输入与算子看速率、积压、背压与水位线；状态与恢复看状态大小、快照分段耗时和恢复耗时；输出看提交耗时、失败率和端到端延迟。CPU、内存、存储 I/O 作为辅助证据。每项只讲含义、单位和观测范围。</li>
+<li><strong>重点读走势：</strong> 把同一时间段的几条曲线放在一起，与平时的基线对照。找出哪项先变、哪项没变，再决定去核对什么。<ul>
+<li><strong>源头没数据 vs. 下游限流：</strong> 前者可见生产速率下降而积压不增；后者可能是提交先变慢，随后背压和积压上升。</li>
+<li><strong>热点 vs. 普遍算不过来：</strong> 比较各分区和任务，确认压力是否集中在少数分区，而不是只看全作业平均值。</li>
+<li><strong>事件时间停滞 vs. 算不动：</strong> 处理量仍在、积压不涨，但水位线和窗口结果不前进，应先查时间进度。</li>
+<li><strong>快照等得久 vs. 写得慢：</strong> 分开看启动等待、对齐和持久化耗时，避免只盯整个快照的总时长。</li>
+</ul>
+</li>
+<li><strong>验证边界：</strong> 指标能告诉你该查哪里，不能证明结果无重漏。恢复后仍要核对提交记录和业务数据。</li>
+</ul>
+<p>本篇覆盖流任务变慢、停更、状态与快照压力、结果异常及恢复失败。队列、数据库、对象存储只查任务边界。项目指标不要求同名，可对照 <a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/ops/state/checkpointing_under_backpressure/">Flink 的启动等待与对齐耗时</a>、<a href="https://spark.apache.org/docs/4.0.2/streaming/apis-on-dataframes-and-datasets.html#monitoring-streaming-queries">Spark 的查询进度</a>和 <a href="https://docs.risingwave.com/performance/metrics">RisingWave 的吞吐与屏障指标</a>。</p>
+<p><a href="../part-02-%E5%BA%94%E7%94%A8%E7%AF%87%E5%BA%8F%E7%AB%A0/">返回应用篇序章</a> · <a href="../00-%E5%BA%8F%E7%AB%A0/#全书总览">返回全书总览</a></p></div>
+            </div>
+        </div>
+
+        <footer class="col-md-12">
+            <hr>
+            <p>用<a href="https://www.mkdocs.org/">MkDocs</a>建立的文档。</p>
+        </footer>
+        <script src="../../js/bootstrap.bundle.min.js"></script>
+        <script>
+            var base_url = "../..",
+                shortcuts = {"help": 191, "next": 78, "previous": 80, "search": 83};
+        </script>
+        <script src="../../js/base.js"></script>
+        <script src="../../assets/mermaid.mjs" type="module"></script>
+        <script src="../../search/main.js"></script>
+
+        <div class="modal" id="mkdocs_search_modal" tabindex="-1" role="dialog" aria-labelledby="searchModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-lg">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h4 class="modal-title" id="searchModalLabel">搜索</h4>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="关闭"></button>
+            </div>
+            <div class="modal-body">
+                <p>从这里您可以搜索这些文档。在下面输入您需要搜索的内容。</p>
+                <form>
+                    <div class="form-group">
+                        <input type="search" class="form-control" placeholder="搜索..." id="mkdocs-search-query" title="在此输入搜索内容">
+                    </div>
+                </form>
+                <div id="mkdocs-search-results" data-no-results-text="没有搜索到结果"></div>
+            </div>
+            <div class="modal-footer">
+            </div>
+        </div>
+    </div>
+</div><div class="modal" id="mkdocs_keyboard_modal" tabindex="-1" role="dialog" aria-labelledby="keyboardModalLabel" aria-hidden="true">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h4 class="modal-title" id="keyboardModalLabel">键盘热键</h4>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="关闭"></button>
+            </div>
+            <div class="modal-body">
+              <table class="table">
+                <thead>
+                  <tr>
+                    <th style="width: 20%;">键</th>
+                    <th>动作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td class="help shortcut"><kbd>?</kbd></td>
+                    <td>打开这个帮助</td>
+                  </tr>
+                  <tr>
+                    <td class="next shortcut"><kbd>n</kbd></td>
+                    <td>下一页面</td>
+                  </tr>
+                  <tr>
+                    <td class="prev shortcut"><kbd>p</kbd></td>
+                    <td>上一页面</td>
+                  </tr>
+                  <tr>
+                    <td class="search shortcut"><kbd>s</kbd></td>
+                    <td>搜索</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="modal-footer">
+            </div>
+        </div>
+    </div>
+</div>
+
+    </body>
+</html>

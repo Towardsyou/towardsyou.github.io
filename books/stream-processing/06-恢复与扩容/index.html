@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html lang="zh_Hans_CN" data-bs-theme="light">
+    <head>
+        <meta charset="utf-8">
+        <meta http-equiv="X-UA-Compatible" content="IE=edge">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        
+        
+        <link rel="canonical" href="https://towardsyou.github.io/books/stream-processing/06-%E6%81%A2%E5%A4%8D%E4%B8%8E%E6%89%A9%E5%AE%B9/">
+        <link rel="shortcut icon" href="../../img/favicon.ico">
+        <title>第 6 章｜恢复与扩容 - Towardsyou 的书架</title>
+        <link href="../../css/bootstrap.min.css" rel="stylesheet">
+        <link href="../../css/fontawesome.min.css" rel="stylesheet">
+        <link href="../../css/brands.min.css" rel="stylesheet">
+        <link href="../../css/solid.min.css" rel="stylesheet">
+        <link href="../../css/v4-font-face.min.css" rel="stylesheet">
+        <link href="../../css/base.css" rel="stylesheet"> 
+    </head>
+
+    <body>
+        <div class="navbar fixed-top navbar-expand-lg navbar-dark bg-primary">
+            <div class="container">
+                <a class="navbar-brand" href="../..">Towardsyou 的书架</a>
+                <!-- Expander button -->
+                <button type="button" class="navbar-toggler" data-bs-toggle="collapse" data-bs-target="#navbar-collapse" aria-controls="navbar-collapse" aria-expanded="false" aria-label="Toggle navigation">
+                    <span class="navbar-toggler-icon"></span>
+                </button>
+
+                <!-- Expanded navigation -->
+                <div id="navbar-collapse" class="navbar-collapse collapse">
+
+                    <ul class="nav navbar-nav ms-md-auto">
+                        <li class="nav-item">
+                            <a href="#" class="nav-link" data-bs-toggle="modal" data-bs-target="#mkdocs_search_modal">
+                                <i class="fa fa-search"></i> 搜索
+                            </a>
+                        </li>
+                            <li class="nav-item">
+                                <a href="https://github.com/Towardsyou/practice/edit/master/docs/stream-processing/06-恢复与扩容.md" class="nav-link">在Towardsyou/practice上编辑
+                                    </a>
+                            </li>
+                    </ul>
+                </div>
+            </div>
+        </div>
+
+        <div class="container">
+            <div class="row">
+                    <div class="col-md-3"><div class="navbar-expand-md bs-sidebar hidden-print affix" role="complementary">
+    <div class="navbar-header">
+        <button type="button" class="navbar-toggler collapsed" data-bs-toggle="collapse" data-bs-target="#toc-collapse" title="目录">
+            <span class="fa fa-angle-down"></span>
+        </button>
+    </div>
+
+    
+    <div id="toc-collapse" class="navbar-collapse collapse card bg-body-tertiary">
+        <ul class="nav flex-column">
+            
+            <li class="nav-item" data-bs-level="1"><a href="#第-6-章恢复与扩容" class="nav-link">第 6 章｜恢复与扩容</a>
+              <ul class="nav flex-column">
+            <li class="nav-item" data-bs-level="2"><a href="#61-恢复边界与状态恢复计划" class="nav-link">6.1 恢复边界与状态恢复计划</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#62-keyed-state-的重分布" class="nav-link">6.2 Keyed State 的重分布</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#63-恢复成本与引擎对照" class="nav-link">6.3 恢复成本与引擎对照</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#64-实现细节key-group-分配与恢复限制" class="nav-link">6.4 实现细节：Key Group 分配与恢复限制</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+              </ul>
+            </li>
+        </ul>
+    </div>
+</div></div>
+                    <div class="col-md-9" role="main">
+
+<h1 id="第-6-章恢复与扩容">第 6 章｜恢复与扩容<a class="headerlink" href="#第-6-章恢复与扩容" title="Permanent link">&para;</a></h1>
+<p>风控作业按账户统计最近五分钟的支付。队列的同一 partition 里，A、B、C、D 四笔支付属于同一账户、同一统计区间，恢复期间没有记录过期。上一个 completed checkpoint 里，计数是 <strong>2</strong>，包含 A、B。Source 已读过 C，下一条应读 D；但 C 还在网络 buffer 里，没有进入计数，因此被保存为 channel state。作业随后处理了 C、D，却在下一次 checkpoint 完成前崩溃。重启后，怎样从 2 回到 4？</p>
+<ol>
+<li><strong>装载 operator 的 state</strong>：拿回计数 2。A、B 已经体现在这个数字里，不再重算。</li>
+<li><strong>恢复 channel state</strong>：让 checkpoint 保存的 in-flight data（已发出、尚未计入下游 state 的数据）继续送达。C 让计数变成 3；若跳过这一步，source 又从 D 开始，C 就漏了。</li>
+<li><strong>按 source position 重放输入</strong>：该 partition 保存的下一读取位置指向 D。重读 D 后计数变成 4。D 在崩溃前算过，但那次更新没有进入恢复点。</li>
+</ol>
+<p>若既恢复 channel state 里的 C，又把 source position 倒回 C，计数就会变成 5。<strong>恢复依赖的是同一个一致边界，不是让所有 task 按三步串行启动。</strong></p>
+<h2 id="61-恢复边界与状态恢复计划">6.1 恢复边界与状态恢复计划<a class="headerlink" href="#61-恢复边界与状态恢复计划" title="Permanent link">&para;</a></h2>
+<p>恢复计划要把同一个 checkpoint 里的三类信息交给各自的接手者。原地重启与改变 parallelism 都要完成这件事，区别在于逻辑分工是否变化。</p>
+<ul>
+<li><strong>Source positions 按输入的逻辑分工接续。</strong> 可重放 source 必须仍能从保存的位置续读。若队列已清除尚未重放的记录，成功装载 state 也不能补齐输入。</li>
+<li><strong>Operator 的 state 先按 operator 身份匹配，再按 state 类型分配。</strong> 新计划需要找到对应的 operator，且能读取旧 state。对于 keyed state，同一个 key 的旧 state 和后续记录必须交给同一个 owner，即负责该 key 的 subtask。</li>
+<li><strong>Channel state 按保存的传输边界恢复。</strong> 这是仍待送达的数据，不是 keyed state。Flink 2.3 的 aligned checkpoint 不保存本轮的 in-flight data；unaligned checkpoint 则将捕获的 buffer 纳入恢复点，operator 先恢复这部分数据，再开始处理上游的新数据。参见 <a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/concepts/stateful-stream-processing/#unaligned-recovery">Flink 的 unaligned recovery</a>。</li>
+</ul>
+<h2 id="62-keyed-state-的重分布">6.2 Keyed State 的重分布<a class="headerlink" href="#62-keyed-state-的重分布" title="Permanent link">&para;</a></h2>
+<p><strong>增加执行资源和改变 state 的分区布局是两件事。</strong> 两路重启可以换机器，但保留原来的两份逻辑分工。改成三路时，如果只改交换规则，旧 state 可能仍留在原 owner，而同一个 key 的新记录已被送往别处。</p>
+<p><a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/concepts/stateful-stream-processing/">Flink 的 Key Group</a>在 key 和 subtask 之间加了一层。Key Group 是 keyed state 重分布的最小单位。改变 parallelism 时，key 不换组，只调整各组的归属。恢复计划按新归属从 snapshot 装载 state，数据交换也按同一套归属规则路由新记录。重分布不要求旧 subtask 还在线，更不等于给每个新 subtask 复制整份 state。</p>
+<p>分到相近数量的 Key Group 不代表负载均衡。一个占据大半流量的账户仍只有一个 owner；增加 subtask 可以分走其他账户，却不会自动拆开这个 hot key。</p>
+<h2 id="63-恢复成本与引擎对照">6.3 恢复成本与引擎对照<a class="headerlink" href="#63-恢复成本与引擎对照" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>恢复与追赶</strong>是两段成本。先读回 state，必要时恢复 channel state，再重做未进入 checkpoint 的工作并消化停顿期间积累的新输入。若恢复后的处理速率不高于新输入速率，已有积压不会缩小。</li>
+<li><strong>Flink 2.3</strong> 可以按 Key Group 重分布 keyed state。<strong>Spark Structured Streaming 4.0.2</strong> 的默认 micro-batch 查询也能从 checkpoint 恢复，但不能把增加 executor 当作改变已有 state 分区数。</li>
+<li><strong>RisingWave</strong> 的<a href="https://docs.risingwave.com/get-started/architecture">架构文档</a>描述了 Meta Node 如何从最近一次 checkpoint snapshot 重新创建流计算 actor。这里的重点是系统统一协调恢复；这份文档不是任意更改查询或 state 布局后仍可沿用 snapshot 的保证。</li>
+</ul>
+<h2 id="64-实现细节key-group-分配与恢复限制">6.4 实现细节：Key Group 分配与恢复限制<a class="headerlink" href="#64-实现细节key-group-分配与恢复限制" title="Permanent link">&para;</a></h2>
+<h3 id="641-flink-23-key-group-与-owner">6.4.1 Flink 2.3 Key Group 与 Owner<a class="headerlink" href="#641-flink-23-key-group-与-owner" title="Permanent link">&para;</a></h3>
+<p>在准备恢复计划时，对每个 keyed operator，令 <code>M</code> 为 <strong>max parallelism</strong>（也是 Key Group 总数），<code>P</code> 为本次实际 parallelism，且 <code>1 ≤ P ≤ M</code>。Key Group 和 subtask index 都从 0 开始。Flink 2.3.0 的实际分配分两层，见 <a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/api/java/org/apache/flink/runtime/state/KeyGroupRangeAssignment.html">Key Group 分配 Javadoc</a>与 <a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/api/java/org/apache/flink/util/MathUtils.html">MurmurHash Javadoc</a>：</p>
+<ol>
+<li><strong>Key → Key Group</strong>：先取 <code>key.hashCode()</code>，再用 Flink 的 MurmurHash 对该整数做散列。用 MurmurHash 返回的<strong>非负结果</strong> <code>h</code> 计算 <code>g = h mod M</code>。不是直接取 <code>key.hashCode() mod M</code>，也不是先把输入的 hash code 取绝对值。</li>
+<li><strong>Key Group → Owner</strong>：编号为 <code>g</code> 的组归 <code>floor(g × P / M)</code> 号 subtask。每个 subtask 因而拥有一段连续的 <strong>key-group range</strong>。对 index 为 <code>i</code> 的 subtask，闭区间为 <code>[ceil(i × M / P), ceil((i + 1) × M / P) − 1]</code>。</li>
+</ol>
+<p>固定 <code>M = 6</code>，同一个 operator 从两路变为三路：</p>
+<table>
+<thead>
+<tr>
+<th>Parallelism</th>
+<th>subtask 0</th>
+<th>subtask 1</th>
+<th>subtask 2</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>P = 2</code></td>
+<td><code>[0, 2]</code></td>
+<td><code>[3, 5]</code></td>
+<td>—</td>
+</tr>
+<tr>
+<td><code>P = 3</code></td>
+<td><code>[0, 1]</code></td>
+<td><code>[2, 3]</code></td>
+<td><code>[4, 5]</code></td>
+</tr>
+</tbody>
+</table>
+<p>组 <code>2</code> 原来归 <code>floor(2 × 2 / 6) = 0</code>，现在归 <code>floor(2 × 3 / 6) = 1</code>。新 subtask 1 的 range <code>[2, 3]</code> 与旧 subtask 0 的 range 交于组 <code>2</code>，与旧 subtask 1 的 range 交于组 <code>3</code>。计划据此为它分配这两组的 snapshot state；后续属于这两组的记录也路由给它。这个交集描述的是逻辑归属，不代表底层存储恰好按单组读文件。参见 <a href="https://flink.apache.org/2017/07/04/a-deep-dive-into-rescalable-state-in-apache-flink/">Flink 的 rescalable state 设计说明</a>。</p>
+<p><strong>稳定的是 key 到组的映射，不是组的 owner。</strong> 这要求 key 提取语义、<code>hashCode()</code> 行为、分组算法和 <code>M</code> 保持稳定；恢复还要求能正确匹配 operator 和读取旧 state。改变 <code>P</code> 只改第二层，改变 <code>M</code> 却会改变取模基数，可能让同一个 key 换组。因此应提前为未来的 <code>P</code> 预留 <code>M</code>，不能把任意修改 <code>M</code> 当作可直接沿用旧 keyed state 的 rescale。</p>
+<h3 id="642-flink-23-reactive-mode-的恢复开销">6.4.2 Flink 2.3 Reactive Mode 的恢复开销<a class="headerlink" href="#642-flink-23-reactive-mode-的恢复开销" title="Permanent link">&para;</a></h3>
+<p><a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/deployment/elastic_scaling/#reactive-mode">Reactive Mode</a> 在 rescale 时重启作业；对已有可用 completed checkpoint 的作业，它从最近一次 completed checkpoint 恢复，不为本次 rescale 另做 savepoint。省掉的是创建 savepoint 的开销，不是恢复停顿：state 仍要读回，checkpoint 之后已处理但未保存的输入仍要重做。重做量要看最近一次<strong>实际完成</strong>的 checkpoint 与重启前进度的差距，不能只看配置的 checkpoint interval。</p>
+<h3 id="643-spark-structured-streaming-402-的查询兼容性">6.4.3 Spark Structured Streaming 4.0.2 的查询兼容性<a class="headerlink" href="#643-spark-structured-streaming-402-的查询兼容性" title="Permanent link">&para;</a></h3>
+<p>对默认 micro-batch 的按账户聚合，沿用同一 checkpoint 时不能改用于 state 分区的 <code>spark.sql.shuffle.partitions</code>；旧 state store 是按原来的分区规则保存的。增加 executor 可以改变既有 partition 的执行位置，但不会改写 state 布局。把 aggregation key 从账户改为商户也不是一次普通重启：原查询的聚合 state 不能作为新查询的 state 直接接用。参见 Spark 的 <a href="https://spark.apache.org/docs/4.0.2/streaming/apis-on-dataframes-and-datasets.html#recovery-semantics-after-changes-in-a-streaming-query">stateful query 变更限制</a>和 <a href="https://spark.apache.org/docs/4.0.2/streaming/additional-information.html#miscellaneous-notes">shuffle partition 说明</a>。</p>
+<h3 id="644-kafka-streams-的-changelog-恢复">6.4.4 Kafka Streams 的 Changelog 恢复<a class="headerlink" href="#644-kafka-streams-的-changelog-恢复" title="Permanent link">&para;</a></h3>
+<p><a href="https://kafka.apache.org/40/streams/architecture/">Kafka Streams</a> 对启用 changelog 的 state store 使用 Kafka topic 记录 state 更新。Task 在新实例上没有可复用的本地 state 时，可以重放 changelog 来重建 state store，再继续处理业务输入。这里重放的是 state 更新，不是为重建同一份 state 而重算所有历史支付。</p>
+<p>以上机制恢复的是引擎内部的计算进度，不能撤回已经通知出去的告警。外部可见结果的恢复边界留到下一章。</p>
+<p><a href="../00-%E5%BA%8F%E7%AB%A0/#全书总览">全书总览</a> · <a href="../05-%E4%B8%80%E8%87%B4%E5%BF%AB%E7%85%A7%E4%B8%8E%E6%8B%A5%E5%A0%B5/">上一章：一致快照与拥堵</a> · <a href="../07-%E5%A4%96%E9%83%A8%E5%8F%AF%E8%A7%81%E7%BB%93%E6%9E%9C/">下一章：外部可见结果</a></p></div>
+            </div>
+        </div>
+
+        <footer class="col-md-12">
+            <hr>
+            <p>用<a href="https://www.mkdocs.org/">MkDocs</a>建立的文档。</p>
+        </footer>
+        <script src="../../js/bootstrap.bundle.min.js"></script>
+        <script>
+            var base_url = "../..",
+                shortcuts = {"help": 191, "next": 78, "previous": 80, "search": 83};
+        </script>
+        <script src="../../js/base.js"></script>
+        <script src="../../assets/mermaid.mjs" type="module"></script>
+        <script src="../../search/main.js"></script>
+
+        <div class="modal" id="mkdocs_search_modal" tabindex="-1" role="dialog" aria-labelledby="searchModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-lg">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h4 class="modal-title" id="searchModalLabel">搜索</h4>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="关闭"></button>
+            </div>
+            <div class="modal-body">
+                <p>从这里您可以搜索这些文档。在下面输入您需要搜索的内容。</p>
+                <form>
+                    <div class="form-group">
+                        <input type="search" class="form-control" placeholder="搜索..." id="mkdocs-search-query" title="在此输入搜索内容">
+                    </div>
+                </form>
+                <div id="mkdocs-search-results" data-no-results-text="没有搜索到结果"></div>
+            </div>
+            <div class="modal-footer">
+            </div>
+        </div>
+    </div>
+</div><div class="modal" id="mkdocs_keyboard_modal" tabindex="-1" role="dialog" aria-labelledby="keyboardModalLabel" aria-hidden="true">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h4 class="modal-title" id="keyboardModalLabel">键盘热键</h4>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="关闭"></button>
+            </div>
+            <div class="modal-body">
+              <table class="table">
+                <thead>
+                  <tr>
+                    <th style="width: 20%;">键</th>
+                    <th>动作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td class="help shortcut"><kbd>?</kbd></td>
+                    <td>打开这个帮助</td>
+                  </tr>
+                  <tr>
+                    <td class="next shortcut"><kbd>n</kbd></td>
+                    <td>下一页面</td>
+                  </tr>
+                  <tr>
+                    <td class="prev shortcut"><kbd>p</kbd></td>
+                    <td>上一页面</td>
+                  </tr>
+                  <tr>
+                    <td class="search shortcut"><kbd>s</kbd></td>
+                    <td>搜索</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="modal-footer">
+            </div>
+        </div>
+    </div>
+</div>
+
+    </body>
+</html>

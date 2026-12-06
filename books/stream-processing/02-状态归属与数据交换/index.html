@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="zh_Hans_CN" data-bs-theme="light">
+    <head>
+        <meta charset="utf-8">
+        <meta http-equiv="X-UA-Compatible" content="IE=edge">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        
+        
+        <link rel="canonical" href="https://towardsyou.github.io/books/stream-processing/02-%E7%8A%B6%E6%80%81%E5%BD%92%E5%B1%9E%E4%B8%8E%E6%95%B0%E6%8D%AE%E4%BA%A4%E6%8D%A2/">
+        <link rel="shortcut icon" href="../../img/favicon.ico">
+        <title>第 2 章｜状态归属与数据交换 - Towardsyou 的书架</title>
+        <link href="../../css/bootstrap.min.css" rel="stylesheet">
+        <link href="../../css/fontawesome.min.css" rel="stylesheet">
+        <link href="../../css/brands.min.css" rel="stylesheet">
+        <link href="../../css/solid.min.css" rel="stylesheet">
+        <link href="../../css/v4-font-face.min.css" rel="stylesheet">
+        <link href="../../css/base.css" rel="stylesheet"> 
+    </head>
+
+    <body>
+        <div class="navbar fixed-top navbar-expand-lg navbar-dark bg-primary">
+            <div class="container">
+                <a class="navbar-brand" href="../..">Towardsyou 的书架</a>
+                <!-- Expander button -->
+                <button type="button" class="navbar-toggler" data-bs-toggle="collapse" data-bs-target="#navbar-collapse" aria-controls="navbar-collapse" aria-expanded="false" aria-label="Toggle navigation">
+                    <span class="navbar-toggler-icon"></span>
+                </button>
+
+                <!-- Expanded navigation -->
+                <div id="navbar-collapse" class="navbar-collapse collapse">
+
+                    <ul class="nav navbar-nav ms-md-auto">
+                        <li class="nav-item">
+                            <a href="#" class="nav-link" data-bs-toggle="modal" data-bs-target="#mkdocs_search_modal">
+                                <i class="fa fa-search"></i> 搜索
+                            </a>
+                        </li>
+                            <li class="nav-item">
+                                <a href="https://github.com/Towardsyou/practice/edit/master/docs/stream-processing/02-状态归属与数据交换.md" class="nav-link">在Towardsyou/practice上编辑
+                                    </a>
+                            </li>
+                    </ul>
+                </div>
+            </div>
+        </div>
+
+        <div class="container">
+            <div class="row">
+                    <div class="col-md-3"><div class="navbar-expand-md bs-sidebar hidden-print affix" role="complementary">
+    <div class="navbar-header">
+        <button type="button" class="navbar-toggler collapsed" data-bs-toggle="collapse" data-bs-target="#toc-collapse" title="目录">
+            <span class="fa fa-angle-down"></span>
+        </button>
+    </div>
+
+    
+    <div id="toc-collapse" class="navbar-collapse collapse card bg-body-tertiary">
+        <ul class="nav flex-column">
+            
+            <li class="nav-item" data-bs-level="1"><a href="#第-2-章状态归属与数据交换" class="nav-link">第 2 章｜状态归属与数据交换</a>
+              <ul class="nav flex-column">
+            <li class="nav-item" data-bs-level="2"><a href="#21-partitionsubtask-与-state-ownership" class="nav-link">2.1 Partition、Subtask 与 State Ownership</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#22-按-key-分区与-shuffle" class="nav-link">2.2 按 Key 分区与 Shuffle</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#23-partial-aggregation-与-hot-key" class="nav-link">2.3 Partial Aggregation 与 Hot Key</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#24-实现细节路由与-state-的对应关系" class="nav-link">2.4 实现细节：路由与 State 的对应关系</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+              </ul>
+            </li>
+        </ul>
+    </div>
+</div></div>
+                    <div class="col-md-9" role="main">
+
+<h1 id="第-2-章状态归属与数据交换">第 2 章｜状态归属与数据交换<a class="headerlink" href="#第-2-章状态归属与数据交换" title="Permanent link">&para;</a></h1>
+<p>风控有一条规则：同一账户在 10:00 到 10:05 这五分钟内，累计支付到三笔就触发告警。支付流按订单号分到两路，每路独立计数。先假设没有重复或迟到，三笔都在该时段内发生和到达。</p>
+<table>
+<thead>
+<tr>
+<th>支付时间</th>
+<th>账户</th>
+<th>输入</th>
+<th>该路看到的累计笔数</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>10:01</td>
+<td>A</td>
+<td>左路</td>
+<td>1</td>
+</tr>
+<tr>
+<td>10:02</td>
+<td>A</td>
+<td>右路</td>
+<td>1</td>
+</tr>
+<tr>
+<td>10:03</td>
+<td>A</td>
+<td>左路</td>
+<td>2</td>
+</tr>
+</tbody>
+</table>
+<p>两路都数对了自己的订单，却都没达到三笔。如果只汇总它们发出的告警，下游什么也收不到。把三笔都交给风控任务甲，甲就能依次得到 1、2、3，在处理第三笔时命中规则。别的账户不必也交给甲：<strong>规则按账户判断，必须汇齐的是同一账户的输入，不是整个支付流。</strong></p>
+<p>这三笔若用于看板，要求就不同了。假设它们都属于华东区的同一个五分钟窗口，且看板只要求在本轮刷新时给出笔数，左路的 2 和右路的 1 可以直接合成 3。这个总数本身却没有记下第三笔是什么时候到的。</p>
+<h2 id="21-partitionsubtask-与-state-ownership">2.1 Partition、Subtask 与 State Ownership<a class="headerlink" href="#21-partitionsubtask-与-state-ownership" title="Permanent link">&para;</a></h2>
+<p>并行计算要分别说明数据怎么分、由谁执行、由谁更新 state：</p>
+<ul>
+<li><strong>Partition</strong> 是按某种规则分出的一份数据，也是这一阶段的路由单位。Source 的 partition 由输入系统定义，不必与下游计算的 partition 一一对应。</li>
+<li><strong>Subtask</strong> 是并行 operator 的一个执行实例，这里用来描述 Flink 一类常驻执行的模型。Subtask 不是机器；一台机器可以运行多个 subtask。</li>
+<li><strong>State ownership</strong> 是某个阶段对 state 更新责任的分配。在按 key 分区的计算中，同一个 key 的输入由负责这个 key 的执行实例处理，不需要多个实例争写同一份 state。一个实例可以负责多个 key，但不同 key 的 state 仍然分开。</li>
+</ul>
+<p>Ownership 不等于永久绑定某台机器，也不等于 state 只能放在本地内存。重新分配后，owner 可以变；不变的约束是同一个 key 的新记录和旧 state 仍要交给同一个实例。怎样从恢复点接管 state，留到<a href="../06-%E6%81%A2%E5%A4%8D%E4%B8%8E%E6%89%A9%E5%AE%B9/">第 6 章</a>。</p>
+<h2 id="22-按-key-分区与-shuffle">2.2 按 Key 分区与 Shuffle<a class="headerlink" href="#22-按-key-分区与-shuffle" title="Permanent link">&para;</a></h2>
+<p><strong>按 key 分区先选计算所需的 key，再决定记录的去向。</strong> 各上游实例采用一致的分区规则，通常先对 key 做 hash，再把结果映射到下游 partition。同一个 key 从不同输入到达，也会被送往负责它的下游实例。不同 key 可以落入同一个 partition；路由规则不负责把它们合成一份 state，也不会把不同输入按 event time 排成一个全局顺序。</p>
+<p><strong>Shuffle</strong> 是为了满足下游分布要求而重新分发数据。记录可能跨机器传输，并产生额外的缓冲和排队；如果上游已经具有兼容的分布，就不必再搬一次。判断依据是下游所用的 key 和分区规则，而不是上游是否已经有 partition。</p>
+<ul>
+<li><strong>风险告警</strong>需要汇齐同一账户的贡献。上游按订单号分区，不能直接拿来更新按账户维护的计数。</li>
+<li><strong>区域看板</strong>需要汇齐同一区域、同一五分钟窗口的贡献。按账户分好并不能保证这一点。</li>
+<li><strong>订单与商户维表的 partitioned hash join</strong> 要求两边相同商户 key 的记录到达对应的 partition。已有兼容分布的一侧可以保持不动。若计划随后改按区域聚合，分布要求也随之改变。<a href="https://docs.risingwave.com/performance/troubleshoot-e2e-latency">RisingWave 的延迟文档</a>用这类 hash join 和不同 key 上的聚合说明了为何可能连续发生多次 shuffle。</li>
+</ul>
+<h2 id="23-partial-aggregation-与-hot-key">2.3 Partial Aggregation 与 Hot Key<a class="headerlink" href="#23-partial-aggregation-与-hot-key" title="Permanent link">&para;</a></h2>
+<p><strong>Partial aggregation</strong> 在上游先算可合并的中间结果，再按最终分组汇总。它省的是需要跨边界传输的明细，以及最终实例需要合并的更新次数，不是省掉最终分组。<code>COUNT</code> 可以合并各路计数；平均值需要保留总和与笔数，不能直接平均各路的平均值。<a href="https://storm.apache.org/releases/current/Trident-API-Overview.html">Storm Trident</a> 的 <code>CombinerAggregator</code> 就允许在传输前完成这类局部计算。</p>
+<p>能合并不等于能等待。缓冲后再发局部计数会推迟阈值判断；如果规则还需要判断支付的先后，单独的局部计数也没有保留所需信息。能否先做 partial aggregation，取决于中间结果是否足以还原业务判断，以及汇总频率能否满足时效要求。</p>
+<p><strong>Hot key</strong> 是负载集中在少数 key 上，而不是整个 partition 的 key 太多。只要一个 key 的更新必须由一个实例处理，它的所有记录就仍由同一个实例承担。增加并行度可以分走其他 key，但不会自动拆开这个 key。把同一个 key 再切成多个子组，只有在中间 state 可合并、且最终合并仍满足时效要求时才有用。</p>
+<p>平均负载会掩盖这种倾斜。先比较各 partition 的输入速率和积压，再检查最忙的 partition 是否由少数 key 主导。若输入量接近但处理时间悬殊，仅凭积压不能断定是 hot key。</p>
+<h2 id="24-实现细节路由与-state-的对应关系">2.4 实现细节：路由与 State 的对应关系<a class="headerlink" href="#24-实现细节路由与-state-的对应关系" title="Permanent link">&para;</a></h2>
+<h3 id="241-flink-23-的-keyby-与-keyed-state">2.4.1 Flink 2.3 的 <code>keyBy</code> 与 Keyed State<a class="headerlink" href="#241-flink-23-的-keyby-与-keyed-state" title="Permanent link">&para;</a></h3>
+<p><code>keyBy</code> 指定下游 keyed stream 按哪个 key 分区；<a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/concepts/stateful-stream-processing/#keyed-state">keyed state</a> 随这个分布组织。在章首的风控流中，两个 source subtask 仍各读原来的订单 partition；按账户执行 <code>keyBy</code> 后，左路两笔和右路一笔都进入负责 A 的同一个下游 subtask。处理 A 的记录时，operator 访问的是当前 key A 对应的 state，不会读到同一 subtask 持有的其他账户计数。</p>
+<p>Flink 用 <strong>Key Group</strong> 把一批 key 的 state 组织为可重新分配的单位。一个 keyed operator subtask 可以负责多个 Key Group。Key Group 的编号和扩容时的分配留到<a href="../06-%E6%81%A2%E5%A4%8D%E4%B8%8E%E6%89%A9%E5%AE%B9/">第 6 章</a>。</p>
+<h3 id="242-spark-structured-streaming-402-的-physical-state-partition">2.4.2 Spark Structured Streaming 4.0.2 的 Physical State Partition<a class="headerlink" href="#242-spark-structured-streaming-402-的-physical-state-partition" title="Permanent link">&para;</a></h3>
+<p>在默认的 micro-batch 模式下，新建的有状态聚合要求按<a href="https://spark.apache.org/docs/4.0.2/streaming/ss-migration-guide.html">完整的 grouping keys 做 hash partitioning</a>。如果聚合按账户和窗口分组，跨批承接 state 的是对应的 physical partition，而不是上批运行该 task 的 executor。</p>
+<p><a href="https://spark.apache.org/docs/4.0.2/streaming/apis-on-dataframes-and-datasets.html#state-store-and-task-locality">State store 的 task locality</a>是一项调度偏好：下批仍调度到原 executor 时可以复用已加载的 state；换到另一 executor 时可以从 checkpoint 加载相应 state。更换 executor 与更改 physical state partition 数是两回事。<a href="https://spark.apache.org/docs/4.0.2/streaming/additional-information.html#miscellaneous-notes">Spark 的配置限制</a>指出，有状态查询不能用同一 checkpoint 改 <code>spark.sql.shuffle.partitions</code> 后继续跑。这不是因为 executor 必须不变，而是因为恢复依赖原有的 state 分区布局。</p>
+<h3 id="243-risingwave-的-fragment-与-vnode">2.4.3 RisingWave 的 Fragment 与 Vnode<a class="headerlink" href="#243-risingwave-的-fragment-与-vnode" title="Permanent link">&para;</a></h3>
+<p><a href="https://docs.risingwave.com/get-started/architecture">RisingWave 的架构文档</a>把采用相同数据分布的执行节点划在同一个 <strong>fragment</strong> 中，以减少 shuffle。对 hash 分区的流，记录会被分配到 <strong>vnode</strong>，即 virtual node；Compute Node 负责分配给自己的一组 vnode。SQL 表达的是聚合或 join 的语义，执行计划仍须保证相应的分布。Fragment 描述的是计划中哪些执行节点共享分布，vnode 则是 hash 分布下的数据划分单位。</p>
+<h3 id="244-kafka-streams-40-的-repartition-topic-与-changelog">2.4.4 Kafka Streams 4.0 的 Repartition Topic 与 Changelog<a class="headerlink" href="#244-kafka-streams-40-的-repartition-topic-与-changelog" title="Permanent link">&para;</a></h3>
+<p><a href="https://kafka.apache.org/40/streams/architecture/">Kafka Streams</a>在应用进程内运行 stream task。Task 对应一组输入 partition，可以维护本地 state store。若把章首的支付流从按订单号改成按账户聚合，<a href="https://kafka.apache.org/40/streams/developer-guide/dsl-api/">需要 repartition 时</a>，记录以账户为 key 写入内部 <strong>repartition topic</strong>，下游 task 从对应 partition 读取；A 的三笔支付因此能到达同一 task。</p>
+<p><strong>Repartition topic 搬的是下游还要计算的记录。Changelog topic 保存的是 state store 的更新。</strong> 对启用了 changelog 的 store，接管 task 的进程可以重放对应的 changelog 来恢复本地 state。两种 topic 都由 Kafka 承载，但一个为下一阶段重排输入，另一个为恢复重建 state。</p>
+<p><a href="../00-%E5%BA%8F%E7%AB%A0/#全书总览">全书总览</a> · <a href="../01-%E6%8C%81%E7%BB%AD%E8%AE%A1%E7%AE%97/">上一章：持续计算</a> · <a href="../03-%E7%BB%93%E6%9E%9C%E6%97%B6%E6%9C%BA/">下一章：结果时机</a></p></div>
+            </div>
+        </div>
+
+        <footer class="col-md-12">
+            <hr>
+            <p>用<a href="https://www.mkdocs.org/">MkDocs</a>建立的文档。</p>
+        </footer>
+        <script src="../../js/bootstrap.bundle.min.js"></script>
+        <script>
+            var base_url = "../..",
+                shortcuts = {"help": 191, "next": 78, "previous": 80, "search": 83};
+        </script>
+        <script src="../../js/base.js"></script>
+        <script src="../../assets/mermaid.mjs" type="module"></script>
+        <script src="../../search/main.js"></script>
+
+        <div class="modal" id="mkdocs_search_modal" tabindex="-1" role="dialog" aria-labelledby="searchModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-lg">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h4 class="modal-title" id="searchModalLabel">搜索</h4>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="关闭"></button>
+            </div>
+            <div class="modal-body">
+                <p>从这里您可以搜索这些文档。在下面输入您需要搜索的内容。</p>
+                <form>
+                    <div class="form-group">
+                        <input type="search" class="form-control" placeholder="搜索..." id="mkdocs-search-query" title="在此输入搜索内容">
+                    </div>
+                </form>
+                <div id="mkdocs-search-results" data-no-results-text="没有搜索到结果"></div>
+            </div>
+            <div class="modal-footer">
+            </div>
+        </div>
+    </div>
+</div><div class="modal" id="mkdocs_keyboard_modal" tabindex="-1" role="dialog" aria-labelledby="keyboardModalLabel" aria-hidden="true">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h4 class="modal-title" id="keyboardModalLabel">键盘热键</h4>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="关闭"></button>
+            </div>
+            <div class="modal-body">
+              <table class="table">
+                <thead>
+                  <tr>
+                    <th style="width: 20%;">键</th>
+                    <th>动作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td class="help shortcut"><kbd>?</kbd></td>
+                    <td>打开这个帮助</td>
+                  </tr>
+                  <tr>
+                    <td class="next shortcut"><kbd>n</kbd></td>
+                    <td>下一页面</td>
+                  </tr>
+                  <tr>
+                    <td class="prev shortcut"><kbd>p</kbd></td>
+                    <td>上一页面</td>
+                  </tr>
+                  <tr>
+                    <td class="search shortcut"><kbd>s</kbd></td>
+                    <td>搜索</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="modal-footer">
+            </div>
+        </div>
+    </div>
+</div>
+
+    </body>
+</html>

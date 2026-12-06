@@ -1,0 +1,307 @@
+<!DOCTYPE html>
+<html lang="zh_Hans_CN" data-bs-theme="light">
+    <head>
+        <meta charset="utf-8">
+        <meta http-equiv="X-UA-Compatible" content="IE=edge">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        
+        
+        <link rel="canonical" href="https://towardsyou.github.io/books/stream-processing/14-%E5%B8%B8%E7%94%A8%E6%8C%87%E6%A0%87%E4%B8%8E%E6%95%85%E9%9A%9C%E8%A1%A8%E7%8E%B0/">
+        <link rel="shortcut icon" href="../../img/favicon.ico">
+        <title>第 14 章｜常用指标与故障表现 - Towardsyou 的书架</title>
+        <link href="../../css/bootstrap.min.css" rel="stylesheet">
+        <link href="../../css/fontawesome.min.css" rel="stylesheet">
+        <link href="../../css/brands.min.css" rel="stylesheet">
+        <link href="../../css/solid.min.css" rel="stylesheet">
+        <link href="../../css/v4-font-face.min.css" rel="stylesheet">
+        <link href="../../css/base.css" rel="stylesheet"> 
+    </head>
+
+    <body>
+        <div class="navbar fixed-top navbar-expand-lg navbar-dark bg-primary">
+            <div class="container">
+                <a class="navbar-brand" href="../..">Towardsyou 的书架</a>
+                <!-- Expander button -->
+                <button type="button" class="navbar-toggler" data-bs-toggle="collapse" data-bs-target="#navbar-collapse" aria-controls="navbar-collapse" aria-expanded="false" aria-label="Toggle navigation">
+                    <span class="navbar-toggler-icon"></span>
+                </button>
+
+                <!-- Expanded navigation -->
+                <div id="navbar-collapse" class="navbar-collapse collapse">
+
+                    <ul class="nav navbar-nav ms-md-auto">
+                        <li class="nav-item">
+                            <a href="#" class="nav-link" data-bs-toggle="modal" data-bs-target="#mkdocs_search_modal">
+                                <i class="fa fa-search"></i> 搜索
+                            </a>
+                        </li>
+                            <li class="nav-item">
+                                <a href="https://github.com/Towardsyou/practice/edit/master/docs/stream-processing/14-常用指标与故障表现.md" class="nav-link">在Towardsyou/practice上编辑
+                                    </a>
+                            </li>
+                    </ul>
+                </div>
+            </div>
+        </div>
+
+        <div class="container">
+            <div class="row">
+                    <div class="col-md-3"><div class="navbar-expand-md bs-sidebar hidden-print affix" role="complementary">
+    <div class="navbar-header">
+        <button type="button" class="navbar-toggler collapsed" data-bs-toggle="collapse" data-bs-target="#toc-collapse" title="目录">
+            <span class="fa fa-angle-down"></span>
+        </button>
+    </div>
+
+    
+    <div id="toc-collapse" class="navbar-collapse collapse card bg-body-tertiary">
+        <ul class="nav flex-column">
+            
+            <li class="nav-item" data-bs-level="1"><a href="#第-14-章常用指标与故障表现" class="nav-link">第 14 章｜常用指标与故障表现</a>
+              <ul class="nav flex-column">
+            <li class="nav-item" data-bs-level="2"><a href="#141-观测边界与时间窗口" class="nav-link">14.1 观测边界与时间窗口</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#142-输入断流与下游限流" class="nav-link">14.2 输入断流与下游限流</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#143-局部热点与进度停滞" class="nav-link">14.3 局部热点与进度停滞</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#144-checkpoint-等待与存储耗时" class="nav-link">14.4 Checkpoint 等待与存储耗时</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#145-引擎的采样与交付口径" class="nav-link">14.5 引擎的采样与交付口径</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+              </ul>
+            </li>
+        </ul>
+    </div>
+</div></div>
+                    <div class="col-md-9" role="main">
+
+<h1 id="第-14-章常用指标与故障表现">第 14 章｜常用指标与故障表现<a class="headerlink" href="#第-14-章常用指标与故障表现" title="Permanent link">&para;</a></h1>
+<p>10:02，华东支付看板没再更新，同一条支付流的入湖进度也慢了。是上游没有新支付，还是队列里已经积了几千条？两种情况下，作业的读取曲线都可能下跌。区别要到队列另一端找：生产有没有继续，未读数据有没有增加。</p>
+<h2 id="141-观测边界与时间窗口">14.1 观测边界与时间窗口<a class="headerlink" href="#141-观测边界与时间窗口" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>信号</th>
+<th>含义与单位</th>
+<th>观测范围</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Source production / consumption / lag</td>
+<td>写入和读取分别为条/s；lag 是未读量（条，或用 offset 差近似）或最老未读记录的年龄（s）</td>
+<td>同一 topic、partition 和消费作业；明确位置是已读还是已提交</td>
+</tr>
+<tr>
+<td>Processing / sink rate、backpressure 与资源</td>
+<td>处理或写出速率（条/s 或 bytes/s）；下游阻塞所占时间（如 ms/s）；CPU、磁盘和网络利用情况</td>
+<td>按 operator、subtask、sink 或节点；区分发出、接受和提交</td>
+</tr>
+<tr>
+<td>Watermark 与 event-time 进度</td>
+<td>Watermark 是事件时间的推进边界（时间戳）；与墙钟的差可用 s 表示，但不是业务延迟</td>
+<td>按输入或 operator；合并值可能掩盖停住的一路</td>
+</tr>
+<tr>
+<td>State cardinality 与 bytes</td>
+<td>保留的 key、行或 window 数；state 体积（bytes）</td>
+<td>按 stateful operator 和 shard；区分内存、持久化体积与本轮上传量</td>
+</tr>
+<tr>
+<td>Checkpoint 分阶段耗时</td>
+<td>Start delay 等首个 barrier，alignment 等齐 barrier，sync 固定本地 snapshot，async 完成异步持久化；统一换算成 ms 或 s</td>
+<td>对齐同一 checkpoint ID、同一 subtask；不是所有系统都有这四段</td>
+</tr>
+<tr>
+<td>输出提交与端到端延迟</td>
+<td>输出就绪到目标端提交；支付事件发生到业务端首次可见（均为 ms 或 s）</td>
+<td>按同一支付 ID 或结果版本关联；后者从实际读端、通知端或查询端测量</td>
+</tr>
+</tbody>
+</table>
+<p>先确定 <strong>scope 和 time window</strong>：把同一作业、分区与墙钟窗口放在一起，比相近负载下的正常基线。查热点时看单个 subtask，而不只看全作业平均；查先后时别把一分钟平均和单次采样当成同一粒度。空白不是零：先排除没有新 progress、采集断开、标签变更或查询窗口不够长。</p>
+<h2 id="142-输入断流与下游限流">14.2 输入断流与下游限流<a class="headerlink" href="#142-输入断流与下游限流" title="Permanent link">&para;</a></h2>
+<p>以下是入湖支路的示意数据：一笔支付对应一行，初始队列无积压。速率是截至表中时刻的前一分钟均值，lag 是分钟末的<strong>未读条数</strong>；限流分支从 10:01 起已由 backpressure 把 source 读取压到 sink 接受速率。</p>
+<table>
+<thead>
+<tr>
+<th>分钟末</th>
+<th>正常或故障条件</th>
+<th style="text-align: right;">生产 / 读取 / sink 接受（条/s）</th>
+<th style="text-align: right;">Source lag（条）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>10:01</td>
+<td>正常基线</td>
+<td style="text-align: right;">100 / 100 / 100</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>10:02</td>
+<td>无新支付</td>
+<td style="text-align: right;">0 / 0 / 0</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>10:03</td>
+<td>无新支付</td>
+<td style="text-align: right;">0 / 0 / 0</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>10:02</td>
+<td>sink 限流</td>
+<td style="text-align: right;">100 / 60 / 60</td>
+<td style="text-align: right;">2,400</td>
+</tr>
+<tr>
+<td>10:03</td>
+<td>sink 限流</td>
+<td style="text-align: right;">100 / 60 / 60</td>
+<td style="text-align: right;">4,800</td>
+</tr>
+</tbody>
+</table>
+<p>两条分支都少读少写，只有限流分支每分钟多积 <code>(100 − 60) × 60 = 2,400</code> 条。真实曲线未必同步：sink 可能先降速，内部 buffer 填满后 source 才少读，队列 lag 这时才陡起来。反过来，<strong>生产不断且 lag 上升，只证明读不及写</strong>。要把瓶颈归到 sink，还要核对下游限流响应或重试日志，以及对应链路上 backpressure 的变化。无新数据则应由生产端计数或队列末端位置证实，而不是由读取为零来推断。</p>
+<h2 id="143-局部热点与进度停滞">14.3 局部热点与进度停滞<a class="headerlink" href="#143-局部热点与进度停滞" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>热点与普遍饱和。</strong> 对照同一 operator 的并行实例：若四个 subtask 的忙碌占比分别为 <code>100%、20%、20%、20%</code>，平均仅 <code>40%</code>，仍可能有一路队列持续增长。结合分区流量、key 分布和局部 I/O 判断是热点还是单机异常。若四路都接近满负荷且积压齐涨，转而找共用资源或下游瓶颈；忙碌时间不是 CPU 利用率。</li>
+<li><strong>Watermark 停住与 compute 不动。</strong> 10:06 到 10:08，华东看板每秒仍处理 100 条，某输入 watermark 停在 <code>10:04:40</code>，合并后的值也不动；若窗口要等 watermark 越过 <code>10:05:00</code> 才出结果，处理量正常也不会关闭该窗口。查停滞输入的 event time、空闲分区和 watermark 策略。若同期处理速率归零、队列却在涨，先查 task 是否仍推进、是否被阻塞；此时 watermark 不动也可能只是后果。</li>
+</ul>
+<h2 id="144-checkpoint-等待与存储耗时">14.4 Checkpoint 等待与存储耗时<a class="headerlink" href="#144-checkpoint-等待与存储耗时" title="Permanent link">&para;</a></h2>
+<p>沿用第 5 章的 aligned checkpoint。每行取同一个 join subtask 在不同轮次的阶段耗时（秒），不是全作业耗时：</p>
+<table>
+<thead>
+<tr>
+<th>触发时刻</th>
+<th style="text-align: right;">Start delay</th>
+<th style="text-align: right;">Alignment</th>
+<th style="text-align: right;">Sync</th>
+<th style="text-align: right;">Async</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>10:10 基线</td>
+<td style="text-align: right;">0.2</td>
+<td style="text-align: right;">0.1</td>
+<td style="text-align: right;">0.1</td>
+<td style="text-align: right;">0.8</td>
+</tr>
+<tr>
+<td>10:11</td>
+<td style="text-align: right;">0.2</td>
+<td style="text-align: right;">6.0</td>
+<td style="text-align: right;">0.1</td>
+<td style="text-align: right;">0.8</td>
+</tr>
+<tr>
+<td>10:12</td>
+<td style="text-align: right;">0.2</td>
+<td style="text-align: right;">0.1</td>
+<td style="text-align: right;">0.1</td>
+<td style="text-align: right;">6.7</td>
+</tr>
+</tbody>
+</table>
+<p>后两轮相对基线都多了 5.9 秒，定位却不同。10:11 首个 barrier 照常到，最后一个到晚了，查慢 channel 与上游拥堵；若 start delay 也变长，则连首个 barrier 都来迟。10:12 的等待移到 async，先比本轮上传量，再看存储写延迟和重试；写入量变大不等于存储变慢。全作业完成取决于所有参与者及协调开销，不把各 subtask 的耗时相加。</p>
+<h2 id="145-引擎的采样与交付口径">14.5 引擎的采样与交付口径<a class="headerlink" href="#145-引擎的采样与交付口径" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong><a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/ops/metrics/">Flink 2.3</a></strong>：<code>numRecordsInPerSecond</code> 是 operator/task 的 Meter；<code>backPressuredTimeMsPerSecond</code> 是 task 的时间占比口径（ms/s），不是单条记录的等待延迟。Checkpoint 的两个 barrier 时间 Gauge 以 ns 计；核对轮次时，用 <a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/ops/monitoring/checkpoint_monitoring/#history-tab">Checkpoint History</a> 查看同一轮的 subtask 明细。</li>
+<li><strong><a href="https://spark.apache.org/docs/4.0.2/streaming/apis-on-dataframes-and-datasets.html#reading-metrics-interactively">Spark Structured Streaming 4.0.2</a></strong>：默认 micro-batch 的 <code>StreamingQueryProgress</code> 随 trigger 报告进度。<code>numInputRows</code> 是本次行数；<code>inputRowsPerSecond</code> 与 <code>processedRowsPerSecond</code> 虽都以行/s 表示，却是从 trigger 统计得到的速率，不是逐秒采样的生产曲线。用 <code>durationMs</code> 查批次耗时，用 source offsets 与外部源端位置比积压；上一条 progress 仍在，不代表当前批次在推进。</li>
+<li><strong><a href="https://docs.risingwave.com/performance/metrics">RisingWave</a></strong>：按运行版本选 dashboard，核对 Prometheus 的采样与速率窗口，再按 <code>partial_graph</code> 分开看 barrier latency 和在途 barrier 数。Sink Throughput 数的是送入 sink 的有效行，不是目标端已提交行。<a href="https://docs.risingwave.com/performance/troubleshoot-e2e-latency">物化视图对查询可见</a>要等 barrier 全局提交；外部 sink 的读端可见性另行验证。</li>
+</ul>
+<p>恢复后 lag 回落，只说明积压按所用口径在缩小。要确认看板追上，用实际查询核对结果版本；要确认告警没重发、入湖没漏单，按支付 ID 比对输入、恢复边界和目标端已提交结果。吞吐和延迟曲线不能替代<a href="../13-%E7%BB%93%E6%9E%9C%E5%BC%82%E5%B8%B8%E4%B8%8E%E6%81%A2%E5%A4%8D%E5%A4%B1%E8%B4%A5/">业务对账</a>。</p>
+<p><a href="../00-%E5%BA%8F%E7%AB%A0/#全书总览">全书总览</a> · <a href="../part-03-%E6%8E%92%E9%9A%9C%E7%AF%87%E5%BA%8F%E7%AB%A0/">排障篇序章</a> · <a href="../13-%E7%BB%93%E6%9E%9C%E5%BC%82%E5%B8%B8%E4%B8%8E%E6%81%A2%E5%A4%8D%E5%A4%B1%E8%B4%A5/">上一章：结果异常与恢复失败</a></p></div>
+            </div>
+        </div>
+
+        <footer class="col-md-12">
+            <hr>
+            <p>用<a href="https://www.mkdocs.org/">MkDocs</a>建立的文档。</p>
+        </footer>
+        <script src="../../js/bootstrap.bundle.min.js"></script>
+        <script>
+            var base_url = "../..",
+                shortcuts = {"help": 191, "next": 78, "previous": 80, "search": 83};
+        </script>
+        <script src="../../js/base.js"></script>
+        <script src="../../assets/mermaid.mjs" type="module"></script>
+        <script src="../../search/main.js"></script>
+
+        <div class="modal" id="mkdocs_search_modal" tabindex="-1" role="dialog" aria-labelledby="searchModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-lg">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h4 class="modal-title" id="searchModalLabel">搜索</h4>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="关闭"></button>
+            </div>
+            <div class="modal-body">
+                <p>从这里您可以搜索这些文档。在下面输入您需要搜索的内容。</p>
+                <form>
+                    <div class="form-group">
+                        <input type="search" class="form-control" placeholder="搜索..." id="mkdocs-search-query" title="在此输入搜索内容">
+                    </div>
+                </form>
+                <div id="mkdocs-search-results" data-no-results-text="没有搜索到结果"></div>
+            </div>
+            <div class="modal-footer">
+            </div>
+        </div>
+    </div>
+</div><div class="modal" id="mkdocs_keyboard_modal" tabindex="-1" role="dialog" aria-labelledby="keyboardModalLabel" aria-hidden="true">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h4 class="modal-title" id="keyboardModalLabel">键盘热键</h4>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="关闭"></button>
+            </div>
+            <div class="modal-body">
+              <table class="table">
+                <thead>
+                  <tr>
+                    <th style="width: 20%;">键</th>
+                    <th>动作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td class="help shortcut"><kbd>?</kbd></td>
+                    <td>打开这个帮助</td>
+                  </tr>
+                  <tr>
+                    <td class="next shortcut"><kbd>n</kbd></td>
+                    <td>下一页面</td>
+                  </tr>
+                  <tr>
+                    <td class="prev shortcut"><kbd>p</kbd></td>
+                    <td>上一页面</td>
+                  </tr>
+                  <tr>
+                    <td class="search shortcut"><kbd>s</kbd></td>
+                    <td>搜索</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="modal-footer">
+            </div>
+        </div>
+    </div>
+</div>
+
+    </body>
+</html>

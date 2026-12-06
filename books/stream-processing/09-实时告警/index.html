@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="zh_Hans_CN" data-bs-theme="light">
+    <head>
+        <meta charset="utf-8">
+        <meta http-equiv="X-UA-Compatible" content="IE=edge">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        
+        
+        <link rel="canonical" href="https://towardsyou.github.io/books/stream-processing/09-%E5%AE%9E%E6%97%B6%E5%91%8A%E8%AD%A6/">
+        <link rel="shortcut icon" href="../../img/favicon.ico">
+        <title>第 9 章｜实时告警 - Towardsyou 的书架</title>
+        <link href="../../css/bootstrap.min.css" rel="stylesheet">
+        <link href="../../css/fontawesome.min.css" rel="stylesheet">
+        <link href="../../css/brands.min.css" rel="stylesheet">
+        <link href="../../css/solid.min.css" rel="stylesheet">
+        <link href="../../css/v4-font-face.min.css" rel="stylesheet">
+        <link href="../../css/base.css" rel="stylesheet"> 
+    </head>
+
+    <body>
+        <div class="navbar fixed-top navbar-expand-lg navbar-dark bg-primary">
+            <div class="container">
+                <a class="navbar-brand" href="../..">Towardsyou 的书架</a>
+                <!-- Expander button -->
+                <button type="button" class="navbar-toggler" data-bs-toggle="collapse" data-bs-target="#navbar-collapse" aria-controls="navbar-collapse" aria-expanded="false" aria-label="Toggle navigation">
+                    <span class="navbar-toggler-icon"></span>
+                </button>
+
+                <!-- Expanded navigation -->
+                <div id="navbar-collapse" class="navbar-collapse collapse">
+
+                    <ul class="nav navbar-nav ms-md-auto">
+                        <li class="nav-item">
+                            <a href="#" class="nav-link" data-bs-toggle="modal" data-bs-target="#mkdocs_search_modal">
+                                <i class="fa fa-search"></i> 搜索
+                            </a>
+                        </li>
+                            <li class="nav-item">
+                                <a href="https://github.com/Towardsyou/practice/edit/master/docs/stream-processing/09-实时告警.md" class="nav-link">在Towardsyou/practice上编辑
+                                    </a>
+                            </li>
+                    </ul>
+                </div>
+            </div>
+        </div>
+
+        <div class="container">
+            <div class="row">
+                    <div class="col-md-3"><div class="navbar-expand-md bs-sidebar hidden-print affix" role="complementary">
+    <div class="navbar-header">
+        <button type="button" class="navbar-toggler collapsed" data-bs-toggle="collapse" data-bs-target="#toc-collapse" title="目录">
+            <span class="fa fa-angle-down"></span>
+        </button>
+    </div>
+
+    
+    <div id="toc-collapse" class="navbar-collapse collapse card bg-body-tertiary">
+        <ul class="nav flex-column">
+            
+            <li class="nav-item" data-bs-level="1"><a href="#第-9-章实时告警" class="nav-link">第 9 章｜实时告警</a>
+              <ul class="nav flex-column">
+            <li class="nav-item" data-bs-level="2"><a href="#91-通知与归档契约" class="nav-link">9.1 通知与归档契约</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#92-投递确认与限频" class="nav-link">9.2 投递确认与限频</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#93-引擎的结果交付方式" class="nav-link">9.3 引擎的结果交付方式</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#94-验收与源端对账" class="nav-link">9.4 验收与源端对账</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+              </ul>
+            </li>
+        </ul>
+    </div>
+</div></div>
+                    <div class="col-md-9" role="main">
+
+<h1 id="第-9-章实时告警">第 9 章｜实时告警<a class="headerlink" href="#第-9-章实时告警" title="Permanent link">&para;</a></h1>
+<p>风控要求同一账户五分钟内成功支付达到三笔就通知值班员。采用按 <code>event time</code> 划分的固定 <code>window</code>，以 UTC 整五分钟对齐，左闭右开；不是任意连续五分钟。账户 A 在 10:05:00 支付，属于下一窗，不会和 10:04:59 的支付凑成同一窗的三笔。以下时间均为 UTC，支付一旦计入就不撤销。此处按所属 window 是否仍开放决定是否接纳迟到数据。</p>
+<ol>
+<li><code>e1</code>、<code>e2</code> 的支付时间是 10:01、10:03，均在当分钟被处理。10:05 时，<code>[10:00, 10:05)</code> 的计数仍是 2。到 10:06，支付时间为 10:04 的 <code>e3</code> 才到；此时 <code>watermark</code>（用来判定何时收窗的事件时间进度）还停在 10:04，窗口仍开放。计数从 2 变成 3，告警立即进入待发送队列。</li>
+<li>10:06:01，通知服务已把消息投递给值班员，但响应丢了。作业随后故障，从计数为 2 的 <code>checkpoint</code> 恢复，重读 <code>e3</code>，又算出 3。三笔支付没有变成四笔，但如果重新生成告警 ID，值班员可能收到第二条通知。</li>
+<li>10:08，<code>watermark</code> 推进到 10:05，按本例约定封窗，归档计数为 3。若再收到一笔支付时间为 10:02 的独立事件，只记入超期数据记录供审计，不改在线归档，也不补发当班通知。</li>
+</ol>
+<h2 id="91-通知与归档契约">9.1 通知与归档契约<a class="headerlink" href="#91-通知与归档契约" title="Permanent link">&para;</a></h2>
+<p><strong>早期通知报告已观察到的命中，最终归档记录接收边界内的结果。</strong> 对只增不减的计数，开窗期间一过阈值就可以通知，不必等收窗。内部告警表在首次命中时记为 <code>pending</code>，收窗后写入最终计数并改为 <code>confirmed</code>；归档状态变化不触发第二次通知。这里的 <code>confirmed</code> 是规则结果确认，不是投递确认。若输入允许撤销，早期命中则可能失效，必须另约定纠正通知或延后发送。</p>
+<p>两级 ID 对应两种重复：</p>
+<ul>
+<li><strong>Event ID</strong> 由源端为同一笔支付成功事件稳定分配，例如由来源命名空间和支付成功流水号组成；重试、重发或重放不换 ID，也不改支付时间。计数前先按 ID 去重：若 <code>e3</code> 再次进入已经计到 3 的 state，计数仍是 3。去重记录至少保留到不再接收该窗的事件；清理后仍须拒绝已封窗的数据，不能让重放重新开窗。</li>
+<li><strong>Alert ID</strong> 由规则标识、<code>rule version</code>、<code>account</code> 和 <code>window</code> 边界组成，不含处理时间或运行批次。规则版本按窗口确定，恢复时沿用原版本。内部告警表以此为唯一键；重放可以重算命中，但不能新建发送任务，也不能把已归档的行退回 <code>pending</code>。</li>
+</ul>
+<h2 id="92-投递确认与限频">9.2 投递确认与限频<a class="headerlink" href="#92-投递确认与限频" title="Permanent link">&para;</a></h2>
+<p>用 <strong>outbox</strong> 把待发送任务持久化：首次命中时，在同一事务中写入告警记录与发送任务，提交后再由发送端投递。这样不会留下「告警已入表，但任务没登记」的缝隙；它不把外部发送也纳入事务。计算到告警表也要有恢复保证：若该事务未提交，计算进度不能把这条命中当成已交付，恢复后必须还能重试。</p>
+<p>响应丢失后，发送端只知道结果未知。直接放弃可能漏发，盲目重试可能重发。<strong>通知边界要能按稳定 ID 确认投递，或在实际生效的一侧按 ID 幂等处理。</strong> 本例只有一个投递目标；若有多个目标，按 <code>Alert ID + 渠道 + 目标</code> 分别跟踪。接收方若持久保存幂等结果，重试应沿用原键并取回原回执，保留期要覆盖重试和恢复周期。若回执只证明请求已入队，就不能当成已投递；若既不能查明确切结果，也不支持幂等，就不能承诺外部 exactly-once。</p>
+<p><strong>去重消除同一次告警的重复，限频则会约束不同告警。</strong> 同一账户在相邻两个 window 都命中，会产生两个 ID。若业务限制通知频率，仍需归档两次命中，并区分「按策略抑制」与「在队列等待」。抑制会降低单条通知的覆盖率；延后保留覆盖机会，却会增加 <code>backlog</code> 和等待时间。通知端持续比命中速率慢时，只加队列不能解决吞吐缺口。要同时看队列深度和最老任务年龄，并明确过期通知是转人工还是记录为过期，不把它记为发送成功。</p>
+<h2 id="93-引擎的结果交付方式">9.3 引擎的结果交付方式<a class="headerlink" href="#93-引擎的结果交付方式" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>Flink 2.3</strong> 的<a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/dev/datastream/operators/process_function/">按键处理与 timer</a>允许在每条事件到达时更新账户 state，首次达标就产生待发结果，再由 <code>event-time timer</code> 收窗。逐条判断不等于逐条对外可见；还要计入 <a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/connectors/datastream/guarantees/">sink 的提交与恢复边界</a>。</li>
+<li><strong>Spark Structured Streaming 4.0.2</strong> 在默认 <code>micro-batch</code> 下，可从有 watermark 的聚合读出 <code>Update</code> 模式的变化，在批次输出时判断是否达标；若只用 <code>Append</code> 输出最终聚合，则要等收窗。 <a href="https://spark.apache.org/docs/4.0.2/streaming/apis-on-dataframes-and-datasets.html#using-foreach-and-foreachbatch"><code>foreachBatch</code> 默认是 at-least-once</a>；即使按 <code>batchId</code> 消除批次重试，也仍要用业务 <code>Alert ID</code> 标识跨批次的同一告警。</li>
+<li><strong>RisingWave</strong> 的<a href="https://docs.risingwave.com/get-started/use-cases#monitoring-and-alerting">告警示例</a>用 <code>TUMBLE</code> 和 <code>HAVING</code> 持续维护命中结果，适合把内部可查结果作为交付边界；<a href="https://docs.risingwave.com/processing/emit-on-window-close">收窗输出</a>是另一种契约。物化视图里出现一行，不代表值班员收到了通知。规则若改为「某段时间没有后续事件」，<a href="https://siddhi.io/en/v5.1/docs/query-guide/#pattern">Siddhi 的 non-occurrence pattern</a>提供了不同于计数阈值的表达方式。</li>
+</ul>
+<h2 id="94-验收与源端对账">9.4 验收与源端对账<a class="headerlink" href="#94-验收与源端对账" title="Permanent link">&para;</a></h2>
+<p>把章首序列做成验收用例：重放后最终计数仍为 3，内部告警只有一行，有幂等投递契约的接收端只生效一次。再分别验证恰好踩窗边界、封窗后才够三笔、响应丢失后重试，以及限频造成的抑制和排队；只看内部行数不能验收通知。</p>
+<ul>
+<li><strong>漏报与重报：</strong> 从源端支付流水按同一规则、窗口和接收边界算出应命中的 ID，先对内部告警表，再对接收端的实际投递记录。接收边界要用当时的输入顺序和收窗记录还原，不能只按今天查得到的支付时间倒推。对到期应通知的 ID 统计未投递比例，对已投递的 ID 统计多次生效比例；单列超期事件、策略抑制和投递结果未知，重试次数不等于重报次数。</li>
+<li><strong>及时性：</strong> 记录使计数达标的事件何时被源端发布、何时被处理、告警何时入队、接收端何时确认投递，分别看各段耗时和端到端耗时的 p95。再看从支付发生到发布的耗时，避免把源端延迟藏在指标之外。</li>
+<li><strong>源端调查：</strong> 缺告警时，先用 Event ID 对照支付流水与消息记录，核对支付时间、发布时间、分区与 offset。区分源端未发、已发未读、读到时已封窗；若输入已齐，再查去重、窗口归属与规则版本。内部已命中但外部未达，则沿 outbox、限频记录和回执继续查。</li>
+</ul>
+<p><a href="../00-%E5%BA%8F%E7%AB%A0/#全书总览">全书总览</a> · <a href="../08-%E5%AE%9E%E6%97%B6%E7%9C%8B%E6%9D%BF/">上一章：实时看板</a> · <a href="../10-%E5%AE%9E%E6%97%B6ETL%E4%B8%8E%E5%85%A5%E6%B9%96/">下一章：实时 ETL 与入湖</a></p></div>
+            </div>
+        </div>
+
+        <footer class="col-md-12">
+            <hr>
+            <p>用<a href="https://www.mkdocs.org/">MkDocs</a>建立的文档。</p>
+        </footer>
+        <script src="../../js/bootstrap.bundle.min.js"></script>
+        <script>
+            var base_url = "../..",
+                shortcuts = {"help": 191, "next": 78, "previous": 80, "search": 83};
+        </script>
+        <script src="../../js/base.js"></script>
+        <script src="../../assets/mermaid.mjs" type="module"></script>
+        <script src="../../search/main.js"></script>
+
+        <div class="modal" id="mkdocs_search_modal" tabindex="-1" role="dialog" aria-labelledby="searchModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-lg">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h4 class="modal-title" id="searchModalLabel">搜索</h4>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="关闭"></button>
+            </div>
+            <div class="modal-body">
+                <p>从这里您可以搜索这些文档。在下面输入您需要搜索的内容。</p>
+                <form>
+                    <div class="form-group">
+                        <input type="search" class="form-control" placeholder="搜索..." id="mkdocs-search-query" title="在此输入搜索内容">
+                    </div>
+                </form>
+                <div id="mkdocs-search-results" data-no-results-text="没有搜索到结果"></div>
+            </div>
+            <div class="modal-footer">
+            </div>
+        </div>
+    </div>
+</div><div class="modal" id="mkdocs_keyboard_modal" tabindex="-1" role="dialog" aria-labelledby="keyboardModalLabel" aria-hidden="true">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h4 class="modal-title" id="keyboardModalLabel">键盘热键</h4>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="关闭"></button>
+            </div>
+            <div class="modal-body">
+              <table class="table">
+                <thead>
+                  <tr>
+                    <th style="width: 20%;">键</th>
+                    <th>动作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td class="help shortcut"><kbd>?</kbd></td>
+                    <td>打开这个帮助</td>
+                  </tr>
+                  <tr>
+                    <td class="next shortcut"><kbd>n</kbd></td>
+                    <td>下一页面</td>
+                  </tr>
+                  <tr>
+                    <td class="prev shortcut"><kbd>p</kbd></td>
+                    <td>上一页面</td>
+                  </tr>
+                  <tr>
+                    <td class="search shortcut"><kbd>s</kbd></td>
+                    <td>搜索</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="modal-footer">
+            </div>
+        </div>
+    </div>
+</div>
+
+    </body>
+</html>

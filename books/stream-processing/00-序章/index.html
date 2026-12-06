@@ -1,0 +1,368 @@
+<!DOCTYPE html>
+<html lang="zh_Hans_CN" data-bs-theme="light">
+    <head>
+        <meta charset="utf-8">
+        <meta http-equiv="X-UA-Compatible" content="IE=edge">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        
+        
+        <link rel="canonical" href="https://towardsyou.github.io/books/stream-processing/00-%E5%BA%8F%E7%AB%A0/">
+        <link rel="shortcut icon" href="../../img/favicon.ico">
+        <title>流处理引擎：从实时需求到设计、优化与排障 - Towardsyou 的书架</title>
+        <link href="../../css/bootstrap.min.css" rel="stylesheet">
+        <link href="../../css/fontawesome.min.css" rel="stylesheet">
+        <link href="../../css/brands.min.css" rel="stylesheet">
+        <link href="../../css/solid.min.css" rel="stylesheet">
+        <link href="../../css/v4-font-face.min.css" rel="stylesheet">
+        <link href="../../css/base.css" rel="stylesheet"> 
+    </head>
+
+    <body>
+        <div class="navbar fixed-top navbar-expand-lg navbar-dark bg-primary">
+            <div class="container">
+                <a class="navbar-brand" href="../..">Towardsyou 的书架</a>
+                <!-- Expander button -->
+                <button type="button" class="navbar-toggler" data-bs-toggle="collapse" data-bs-target="#navbar-collapse" aria-controls="navbar-collapse" aria-expanded="false" aria-label="Toggle navigation">
+                    <span class="navbar-toggler-icon"></span>
+                </button>
+
+                <!-- Expanded navigation -->
+                <div id="navbar-collapse" class="navbar-collapse collapse">
+
+                    <ul class="nav navbar-nav ms-md-auto">
+                        <li class="nav-item">
+                            <a href="#" class="nav-link" data-bs-toggle="modal" data-bs-target="#mkdocs_search_modal">
+                                <i class="fa fa-search"></i> 搜索
+                            </a>
+                        </li>
+                            <li class="nav-item">
+                                <a href="https://github.com/Towardsyou/practice/edit/master/docs/stream-processing/00-序章.md" class="nav-link">在Towardsyou/practice上编辑
+                                    </a>
+                            </li>
+                    </ul>
+                </div>
+            </div>
+        </div>
+
+        <div class="container">
+            <div class="row">
+                    <div class="col-md-3"><div class="navbar-expand-md bs-sidebar hidden-print affix" role="complementary">
+    <div class="navbar-header">
+        <button type="button" class="navbar-toggler collapsed" data-bs-toggle="collapse" data-bs-target="#toc-collapse" title="目录">
+            <span class="fa fa-angle-down"></span>
+        </button>
+    </div>
+
+    
+    <div id="toc-collapse" class="navbar-collapse collapse card bg-body-tertiary">
+        <ul class="nav flex-column">
+            
+            <li class="nav-item" data-bs-level="1"><a href="#流处理引擎从实时需求到设计优化与排障" class="nav-link">流处理引擎：从实时需求到设计、优化与排障</a>
+              <ul class="nav flex-column">
+            <li class="nav-item" data-bs-level="2"><a href="#序章同一条支付事件流三种实时需求" class="nav-link">序章｜同一条支付事件流，三种实时需求</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#开源实现不只一种路线" class="nav-link">开源实现不只一种路线</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#为什么选这三个主案例" class="nav-link">为什么选这三个主案例</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#全书总览" class="nav-link">全书总览</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+              </ul>
+            </li>
+        </ul>
+    </div>
+</div></div>
+                    <div class="col-md-9" role="main">
+
+<h1 id="流处理引擎从实时需求到设计优化与排障">流处理引擎：从实时需求到设计、优化与排障<a class="headerlink" href="#流处理引擎从实时需求到设计优化与排障" title="Permanent link">&para;</a></h1>
+<h2 id="序章同一条支付事件流三种实时需求">序章｜同一条支付事件流，三种实时需求<a class="headerlink" href="#序章同一条支付事件流三种实时需求" title="Permanent link">&para;</a></h2>
+<p>一家电商公司把支付事件写进消息队列。运营、风控和数据团队都想用这些事件，但他们说的「实时」并不是一回事。</p>
+<table>
+<thead>
+<tr>
+<th>常见场景</th>
+<th>输入与输出</th>
+<th>最难保证的事</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>实时看板</strong></td>
+<td>把支付事件按区域、每五分钟汇总，供人查询。</td>
+<td>数字要足够新，但晚到的订单也得算。读者看到的是暂估值，还是不再变化的数字？</td>
+</tr>
+<tr>
+<td><strong>实时告警</strong></td>
+<td>结合几分钟内的多次支付，识别可疑行为并发出告警。</td>
+<td>告警发迟了就失去价值，但因故障重放反复通知，也会让人不再相信告警。</td>
+</tr>
+<tr>
+<td><strong>实时 ETL 与入湖</strong></td>
+<td>清洗订单事件，补上来自数据库的商户信息，再持续写入数据湖。</td>
+<td>商户资料变化时该关联哪个版本？历史补数和实时写入撞在一起时，怎样不漏、不重复？</td>
+</tr>
+</tbody>
+</table>
+<p>如果只想尽早拿到一条消息，队列加一个消费者也许就够了；如果报表一天刷新一次，定时批处理通常更简单。当结果需要<strong>持续更新</strong>，又依赖以前见过的事件、其他数据源或失败后的重放，这才是流处理引擎有用的地方。它能替应用管理并行计算、状态和恢复进度，却不能替业务决定什么叫「正确结果」。</p>
+<p>比如 10:05，华东区看板显示了 42 笔。10:07 来了一笔 <strong>10:02 支付</strong>的订单。如果看板展示的是实时估计，就可以把 42 改成 43；如果它承诺 10:05 就给出不再变化的数字，就得先约定迟到的订单怎么算。把同一笔订单交给告警服务，问题又变了：更新一个数字可以覆盖，但已经发出的告警收不回来。等到作业宕机、从上次保存的位置重读时，<strong>引擎内部可以重新做一遍，外部世界却不会跟着回到过去</strong>。</p>
+<p>这就是全书的走法：先用这些场景搞清楚引擎怎样持续计算、调节流量、保存状态，以及结果如何对外生效；再回到每个场景讨论怎么用、怎么优化；最后看数字不更新、内存一直涨、重启后重复写入时，该先查什么。</p>
+<h2 id="开源实现不只一种路线">开源实现不只一种路线<a class="headerlink" href="#开源实现不只一种路线" title="Permanent link">&para;</a></h2>
+<p>先按这三个场景查了一圈公开文档。除了通用流处理引擎，也能找到嵌入应用的库、把告警模式做成一等能力的引擎，以及专注声明式管道的实现。这些项目不一定能互换，但能让我们看到：同一个问题，有时可以在不同的层解决。</p>
+<table>
+<thead>
+<tr>
+<th>补充实现</th>
+<th>值得带进哪一章的思路</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="https://kafka.apache.org/40/streams/architecture/">Apache Kafka Streams</a></td>
+<td>应用带着流处理库一起跑，不要求单独的计算集群；本地任务状态可用 Kafka 变更日志恢复。讲状态与恢复时，可以对照「重放状态更新」和「恢复快照后重放输入」。</td>
+</tr>
+<tr>
+<td><a href="https://storm.apache.org/releases/current/Guaranteeing-message-processing.html">Apache Storm</a></td>
+<td>基础消息处理模型跟踪一条输入派生出的消息是否都被确认，失败时可请求重放。讲故障时，这是「追踪单条输入的处理完成情况」的对照，不等于为全局状态拍快照。</td>
+</tr>
+<tr>
+<td><a href="https://siddhi.io/en/v5.1/docs/query-guide/">Siddhi</a></td>
+<td>能表达「某件事发生后，指定时间内另一件事没有发生」的事件模式。讲告警时，可以对照阈值聚合：有些规则关注事件的先后与缺失，而不是数量。</td>
+</tr>
+<tr>
+<td><a href="https://github.com/ArroyoSystems/arroyo#features">Arroyo</a></td>
+<td>将流式 SQL 用于构建从输入到外部目标的有状态管道。讲实时 ETL 时，可以对照同样用 SQL 表达计算的 RisingWave：一个案例偏向管道交付，一个案例偏向持续维护可查询的结果。</td>
+</tr>
+</tbody>
+</table>
+<p><a href="https://beam.apache.org/documentation/basics/#runner">Apache Beam</a> 也在搜索范围内，但它主要提供编程模型，由 runner 把管道交给具体执行后端；本书不把它和后端重复算成两个引擎。上表是公开文档里值得追的线索，不是功能评测。后续每一章都围绕本章问题再扫一遍这些项目，也可以纳入新发现的项目；只在出现不同解法时提一句，不做逐项验证。</p>
+<h2 id="为什么选这三个主案例">为什么选这三个主案例<a class="headerlink" href="#为什么选这三个主案例" title="Permanent link">&para;</a></h2>
+<p>全书以 Flink、Spark Structured Streaming、RisingWave 为主，因为三者对照能同时回答<strong>计算怎样推进</strong>和<strong>结果怎样交付</strong>，而且都能贯穿看板、告警、入湖及其故障问题。</p>
+<table>
+<thead>
+<tr>
+<th>案例</th>
+<th>代表的设计</th>
+<th>用来对比什么</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/concepts/flink-architecture/">Apache Flink 2.3</a></td>
+<td>通用分布式流处理引擎；以常驻的数据流任务执行计算。</td>
+<td>事件怎样沿算子传播，反压和快照为何会相互影响；做低延迟告警时，内部处理和外部通知各有什么保证。</td>
+</tr>
+<tr>
+<td><a href="https://spark.apache.org/docs/4.0.2/streaming/index.html">Apache Spark Structured Streaming 4.0.2</a></td>
+<td>构建在 Spark SQL 上的流处理引擎；默认把连续输入划成一个个微批。</td>
+<td>同一份聚合何时更新、积压如何形成；做持续入湖时，如何理解批次进度、重试与输出边界。</td>
+</tr>
+<tr>
+<td><a href="https://docs.risingwave.com/get-started/architecture">RisingWave</a></td>
+<td>带持续流计算引擎的开源流数据库；可以增量维护物化视图并直接供查询。</td>
+<td>看板结果是由应用写到外部，还是由引擎直接提供；可查结果的新鲜度、变更数据关联和历史回填如何影响使用。</td>
+</tr>
+</tbody>
+</table>
+<p>这不是三种互斥的执行模型：Flink 和 RisingWave 都可以用常驻的数据流计算；RisingWave 在这里的对照价值是<strong>把结果维护和查询服务放进同一套系统</strong>。三者也不是各管一个场景：我们会用同一个订单聚合比较何时看得到结果，再用同一类积压与恢复问题对照哪些信号能帮忙定位。涉及版本特性时，Flink、Spark 以表中版本为基线，RisingWave 按引用资料标明适用范围，不把某个版本的默认值当成设计原理。</p>
+<h2 id="全书总览">全书总览<a class="headerlink" href="#全书总览" title="Permanent link">&para;</a></h2>
+<p>本书面向写过 SQL 或消费过消息队列、但还没系统学过流处理的工程师。不要求搭建环境，不展开源码、部署流程或 API 手册。</p>
+<h3 id="第一部分引擎篇从使用场景理解原理">第一部分｜引擎篇：从使用场景理解原理<a class="headerlink" href="#第一部分引擎篇从使用场景理解原理" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>章</th>
+<th>从哪里出发、要回答什么</th>
+<th>项目对照</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1 · <a href="../01-%E6%8C%81%E7%BB%AD%E8%AE%A1%E7%AE%97/">持续计算</a></td>
+<td>做订单看板，为什么不每隔几秒全量重算？从同一个聚合出发，看增量计算、常驻流水线和微批各在什么时候做工作，以及结果如何被读取。</td>
+<td><a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/concepts/flink-architecture/">Flink 的任务架构</a>、<a href="https://spark.apache.org/docs/4.0.2/streaming/index.html">Spark 的默认微批</a>、<a href="https://docs.risingwave.com/get-started/architecture">RisingWave 的物化视图</a></td>
+</tr>
+<tr>
+<td>2 · <a href="../02-%E7%8A%B6%E6%80%81%E5%BD%92%E5%B1%9E%E4%B8%8E%E6%95%B0%E6%8D%AE%E4%BA%A4%E6%8D%A2/">状态归属与数据交换</a></td>
+<td>告警要知道同一账户最近还有哪些支付。怎样让多台机器各算一部分，又不漏掉从另一条输入来的事件？由此解释分区、状态归属和跨机器交换。</td>
+<td><a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/concepts/stateful-stream-processing/">Flink 的按键状态</a>、<a href="https://spark.apache.org/docs/4.0.2/streaming/apis-on-dataframes-and-datasets.html">Spark 的有状态聚合</a></td>
+</tr>
+<tr>
+<td>3 · <a href="../03-%E7%BB%93%E6%9E%9C%E6%97%B6%E6%9C%BA/">结果时机</a></td>
+<td>窗口已经过了，晚到的订单为什么还能改变结果？区分事件时间、到达进度、首次输出和不再修正。</td>
+<td><a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/concepts/time/">Flink 的 watermark</a>、<a href="https://spark.apache.org/docs/4.0.2/streaming/apis-on-dataframes-and-datasets.html">Spark 的输出模式与迟到数据</a>、<a href="https://docs.risingwave.com/processing/watermarks">RisingWave 的 watermark</a></td>
+</tr>
+<tr>
+<td>4 · <a href="../04-%E8%83%8C%E5%8E%8B%E4%B8%8E%E6%B5%81%E9%87%8F%E6%8E%A7%E5%88%B6/">背压与流量控制</a></td>
+<td>入湖端每秒能写 4,000 条，上游却不断送来 6,000 条。缓冲还能撑多久？队列满了之后，等待或积压会转移到哪里？比较流水线的逐级背压和微批限制每轮取多少数据，说明为什么二者都不能消除持续的吞吐缺口。</td>
+<td><a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/deployment/memory/network_mem_tuning/">Flink 的网络缓冲与发送额度</a>、<a href="https://spark.apache.org/docs/4.0.2/streaming/structured-streaming-kafka-integration.html">Spark 的 Kafka 每批读取上限</a></td>
+</tr>
+<tr>
+<td>5 · <a href="../05-%E4%B8%80%E8%87%B4%E5%BF%AB%E7%85%A7%E4%B8%8E%E6%8B%A5%E5%A0%B5/">一致快照与拥堵</a></td>
+<td>入湖任务还在运行，怎样留下一个正确的恢复点？先用各任务独立保存的反例讲一致快照，再看同一个流水线堵住时，快照要等什么、能不能少等。</td>
+<td><a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/concepts/stateful-stream-processing/">Flink 的屏障快照</a>与<a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/ops/state/checkpointing_under_backpressure/">背压下的快照</a>、<a href="https://spark.apache.org/docs/4.0.2/streaming/apis-on-dataframes-and-datasets.html">Spark 的批次与 checkpoint</a>、<a href="https://docs.risingwave.com/get-started/architecture">RisingWave 的快照协调</a></td>
+</tr>
+<tr>
+<td>6 · <a href="../06-%E6%81%A2%E5%A4%8D%E4%B8%8E%E6%89%A9%E5%AE%B9/">恢复与扩容</a></td>
+<td>拿到恢复点以后，怎样接着算？先装载状态，再按保存的输入位置重放。对照「两路并行重启」和「换成三路并行」，以 Flink 的状态分组为例，说明怎样把同一份逻辑状态交给不同数量的任务，以及为什么扩容不会自动拆开一个热点键。</td>
+<td><a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/concepts/stateful-stream-processing/">Flink 的状态分组</a>与<a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/deployment/elastic_scaling/">弹性扩缩容</a>、<a href="https://spark.apache.org/docs/4.0.2/streaming/apis-on-dataframes-and-datasets.html">Spark 从 checkpoint 恢复查询</a>、<a href="https://docs.risingwave.com/get-started/architecture">RisingWave 的故障恢复</a></td>
+</tr>
+<tr>
+<td>7 · <a href="../07-%E5%A4%96%E9%83%A8%E5%8F%AF%E8%A7%81%E7%BB%93%E6%9E%9C/">外部可见结果</a></td>
+<td>告警已经发出、入湖已经写入，但作业只能从更早的位置重放，为什么内部状态正确，外部却仍可能重数或漏数？用同一次重试比较幂等写入和事务提交，解释事务何时提交、如何与恢复进度协调，说明端到端 exactly-once 要求输入、引擎和目标端分别保证什么。</td>
+<td><a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/connectors/datastream/guarantees/">Flink 的连接器保证</a>、<a href="https://spark.apache.org/docs/4.0.2/streaming/apis-on-dataframes-and-datasets.html">Spark 的微批输出与去重</a>、<a href="https://docs.risingwave.com/performance/troubleshoot-e2e-latency">RisingWave 的内置查询与外部输出</a></td>
+</tr>
+</tbody>
+</table>
+<p>第 5 章的两个主题沿着同一条流水线讲：</p>
+<ul>
+<li><strong>5.1 一致快照</strong>：上游已发送、下游尚未收到的一条记录，为什么可能在恢复时凭空消失？说明输入位置、算子状态和在途数据如何一起构成一致的恢复边界。</li>
+<li><strong>5.2 拥堵中的快照</strong>：屏障为什么会在队列里等？对照对齐快照和非对齐快照，说明怎样用保存和恢复在途数据的成本换取更少等待。第 12 章再根据观测区分慢在对齐、存储写入还是下游阻塞。</li>
+</ul>
+<h3 id="第二部分回到场景解决具体难点">第二部分｜回到场景，解决具体难点<a class="headerlink" href="#第二部分回到场景解决具体难点" title="Permanent link">&para;</a></h3>
+<p><a href="../part-02-%E5%BA%94%E7%94%A8%E7%AF%87%E5%BA%8F%E7%AB%A0/">应用篇序章：流处理的应用场景与设计取舍</a> — 对照三种业务承诺，标出结果在哪些环节可能变慢，以及各章验证什么。</p>
+<table>
+<thead>
+<tr>
+<th>章</th>
+<th>场景难点与处理思路</th>
+<th>项目对照</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>8 · <a href="../08-%E5%AE%9E%E6%97%B6%E7%9C%8B%E6%9D%BF/">看板新鲜度与窗口修正</a></td>
+<td>先约定容许的数据延迟与修正方式，再比较频繁推送、合并更新和直接查物化结果；用结果新鲜度和读写负载验证取舍。</td>
+<td><a href="https://spark.apache.org/docs/4.0.2/streaming/apis-on-dataframes-and-datasets.html">Spark 的触发与输出模式</a>、<a href="https://docs.risingwave.com/performance/troubleshoot-e2e-latency">RisingWave 的物化结果延迟</a></td>
+</tr>
+<tr>
+<td>9 · <a href="../09-%E5%AE%9E%E6%97%B6%E5%91%8A%E8%AD%A6/">实时告警</a></td>
+<td>区分「需要立刻通知」和「需要最终归档」，用迟到、重放两个例子推导告警标识、限频和通知去重，测量从事件到通知的耗时。</td>
+<td><a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/concepts/time/">Flink 的事件时间</a>和<a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/connectors/datastream/guarantees/">连接器保证</a>、<a href="https://docs.risingwave.com/get-started/use-cases">RisingWave 的告警场景</a></td>
+</tr>
+<tr>
+<td>10 · <a href="../10-%E5%AE%9E%E6%97%B6ETL%E4%B8%8E%E5%85%A5%E6%B9%96/">实时 ETL 与入湖</a></td>
+<td>从源端数据库的全量快照与增量变更如何接续讲起，再处理补数与实时输入的衔接、维表关联时点、追加或更新，以及批次大小和写入开销。</td>
+<td><a href="https://spark.apache.org/docs/4.0.2/streaming/apis-on-dataframes-and-datasets.html">Spark 的流式关联与输出</a>、RisingWave 的 <a href="https://docs.risingwave.com/get-started/recipes/cdc-postgres">CDC</a>、<a href="https://docs.risingwave.com/get-started/recipes/stream-enrichment">流式关联</a>和<a href="https://docs.risingwave.com/get-started/recipes/lakehouse-ingestion">入湖案例</a>、<a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/connectors/datastream/guarantees/">Flink 的连接器边界</a></td>
+</tr>
+</tbody>
+</table>
+<h3 id="第三部分从故障症状查到原因">第三部分｜从故障症状查到原因<a class="headerlink" href="#第三部分从故障症状查到原因" title="Permanent link">&para;</a></h3>
+<p><a href="../part-03-%E6%8E%92%E9%9A%9C%E7%AF%87%E5%BA%8F%E7%AB%A0/">排障篇序章：流任务的诊断路径与观测信号</a> — 沿处理链路定位候选瓶颈，最后把典型故障放到同一套指标里对照。</p>
+<table>
+<thead>
+<tr>
+<th>章</th>
+<th>先看什么、怎样验证恢复</th>
+<th>项目对照</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>11 · <a href="../11-%E7%BB%93%E6%9E%9C%E5%8F%98%E6%85%A2%E6%88%96%E5%81%9C%E6%9B%B4/">结果变慢或停更</a></td>
+<td>先区分没新数据和有数据却不可见，再找输入未读、计算跟不上、时间进度停住或输出受阻的证据。</td>
+<td><a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/ops/state/checkpointing_under_backpressure/">Flink 的反压与 checkpoint</a>、<a href="https://spark.apache.org/docs/4.0.2/streaming/apis-on-dataframes-and-datasets.html">Spark 的查询进度</a>、<a href="https://docs.risingwave.com/performance/troubleshoot-e2e-latency">RisingWave 的端到端延迟分解</a></td>
+</tr>
+<tr>
+<td>12 · <a href="../12-%E7%8A%B6%E6%80%81%E5%A2%9E%E9%95%BF%E4%B8%8ECheckpoint/">状态增长与 Checkpoint</a></td>
+<td>先区分状态保留过多、热点集中、快照等待和存储 I/O。根据状态大小、对齐耗时和存储写入耗时，判断该缩短保留、拆分热点、减小缓冲，还是调整快照方式；调整后比较快照和恢复耗时。</td>
+<td><a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/ops/state/checkpointing_under_backpressure/">Flink 的对齐与非对齐快照</a>、<a href="https://spark.apache.org/docs/4.0.2/streaming/apis-on-dataframes-and-datasets.html">Spark 的状态存储与运行指标</a></td>
+</tr>
+<tr>
+<td>13 · <a href="../13-%E7%BB%93%E6%9E%9C%E5%BC%82%E5%B8%B8%E4%B8%8E%E6%81%A2%E5%A4%8D%E5%A4%B1%E8%B4%A5/">结果异常与恢复失败</a></td>
+<td>区分运行中就算错和重启后才重数或漏数；对照输入、恢复点和已提交结果。若恢复失败，检查输入还能否重放、新作业能否读取旧状态，再决定回滚还是重建。</td>
+<td><a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/connectors/datastream/guarantees/">Flink 的连接器保证</a>、<a href="https://spark.apache.org/docs/4.0.2/streaming/apis-on-dataframes-and-datasets.html">Spark 的恢复与查询变更限制</a>、<a href="https://docs.risingwave.com/troubleshoot/troubleshoot-recovery-failure">RisingWave 的恢复排查</a></td>
+</tr>
+<tr>
+<td>14 · <a href="../14-%E5%B8%B8%E7%94%A8%E6%8C%87%E6%A0%87%E4%B8%8E%E6%95%85%E9%9A%9C%E8%A1%A8%E7%8E%B0/">常用指标与故障表现</a></td>
+<td>先简述输入、计算、时间、状态与快照、输出各层指标测的是什么；重点用同一时间轴上的多条曲线，对照源头无数据、下游限流、热点、事件时间停滞和快照写入慢。说明哪些结论仍要靠日志或对账确认。</td>
+<td><a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/ops/metrics/">Flink 的运行指标</a>、<a href="https://spark.apache.org/docs/4.0.2/streaming/apis-on-dataframes-and-datasets.html">Spark 的查询进度</a>、<a href="https://docs.risingwave.com/performance/metrics">RisingWave 的监控指标</a></td>
+</tr>
+</tbody>
+</table></div>
+            </div>
+        </div>
+
+        <footer class="col-md-12">
+            <hr>
+            <p>用<a href="https://www.mkdocs.org/">MkDocs</a>建立的文档。</p>
+        </footer>
+        <script src="../../js/bootstrap.bundle.min.js"></script>
+        <script>
+            var base_url = "../..",
+                shortcuts = {"help": 191, "next": 78, "previous": 80, "search": 83};
+        </script>
+        <script src="../../js/base.js"></script>
+        <script src="../../assets/mermaid.mjs" type="module"></script>
+        <script src="../../search/main.js"></script>
+
+        <div class="modal" id="mkdocs_search_modal" tabindex="-1" role="dialog" aria-labelledby="searchModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-lg">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h4 class="modal-title" id="searchModalLabel">搜索</h4>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="关闭"></button>
+            </div>
+            <div class="modal-body">
+                <p>从这里您可以搜索这些文档。在下面输入您需要搜索的内容。</p>
+                <form>
+                    <div class="form-group">
+                        <input type="search" class="form-control" placeholder="搜索..." id="mkdocs-search-query" title="在此输入搜索内容">
+                    </div>
+                </form>
+                <div id="mkdocs-search-results" data-no-results-text="没有搜索到结果"></div>
+            </div>
+            <div class="modal-footer">
+            </div>
+        </div>
+    </div>
+</div><div class="modal" id="mkdocs_keyboard_modal" tabindex="-1" role="dialog" aria-labelledby="keyboardModalLabel" aria-hidden="true">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h4 class="modal-title" id="keyboardModalLabel">键盘热键</h4>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="关闭"></button>
+            </div>
+            <div class="modal-body">
+              <table class="table">
+                <thead>
+                  <tr>
+                    <th style="width: 20%;">键</th>
+                    <th>动作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td class="help shortcut"><kbd>?</kbd></td>
+                    <td>打开这个帮助</td>
+                  </tr>
+                  <tr>
+                    <td class="next shortcut"><kbd>n</kbd></td>
+                    <td>下一页面</td>
+                  </tr>
+                  <tr>
+                    <td class="prev shortcut"><kbd>p</kbd></td>
+                    <td>上一页面</td>
+                  </tr>
+                  <tr>
+                    <td class="search shortcut"><kbd>s</kbd></td>
+                    <td>搜索</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="modal-footer">
+            </div>
+        </div>
+    </div>
+</div>
+
+    </body>
+</html>

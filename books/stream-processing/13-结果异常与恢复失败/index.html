@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="zh_Hans_CN" data-bs-theme="light">
+    <head>
+        <meta charset="utf-8">
+        <meta http-equiv="X-UA-Compatible" content="IE=edge">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        
+        
+        <link rel="canonical" href="https://towardsyou.github.io/books/stream-processing/13-%E7%BB%93%E6%9E%9C%E5%BC%82%E5%B8%B8%E4%B8%8E%E6%81%A2%E5%A4%8D%E5%A4%B1%E8%B4%A5/">
+        <link rel="shortcut icon" href="../../img/favicon.ico">
+        <title>第 13 章｜结果异常与恢复失败 - Towardsyou 的书架</title>
+        <link href="../../css/bootstrap.min.css" rel="stylesheet">
+        <link href="../../css/fontawesome.min.css" rel="stylesheet">
+        <link href="../../css/brands.min.css" rel="stylesheet">
+        <link href="../../css/solid.min.css" rel="stylesheet">
+        <link href="../../css/v4-font-face.min.css" rel="stylesheet">
+        <link href="../../css/base.css" rel="stylesheet"> 
+    </head>
+
+    <body>
+        <div class="navbar fixed-top navbar-expand-lg navbar-dark bg-primary">
+            <div class="container">
+                <a class="navbar-brand" href="../..">Towardsyou 的书架</a>
+                <!-- Expander button -->
+                <button type="button" class="navbar-toggler" data-bs-toggle="collapse" data-bs-target="#navbar-collapse" aria-controls="navbar-collapse" aria-expanded="false" aria-label="Toggle navigation">
+                    <span class="navbar-toggler-icon"></span>
+                </button>
+
+                <!-- Expanded navigation -->
+                <div id="navbar-collapse" class="navbar-collapse collapse">
+
+                    <ul class="nav navbar-nav ms-md-auto">
+                        <li class="nav-item">
+                            <a href="#" class="nav-link" data-bs-toggle="modal" data-bs-target="#mkdocs_search_modal">
+                                <i class="fa fa-search"></i> 搜索
+                            </a>
+                        </li>
+                            <li class="nav-item">
+                                <a href="https://github.com/Towardsyou/practice/edit/master/docs/stream-processing/13-结果异常与恢复失败.md" class="nav-link">在Towardsyou/practice上编辑
+                                    </a>
+                            </li>
+                    </ul>
+                </div>
+            </div>
+        </div>
+
+        <div class="container">
+            <div class="row">
+                    <div class="col-md-3"><div class="navbar-expand-md bs-sidebar hidden-print affix" role="complementary">
+    <div class="navbar-header">
+        <button type="button" class="navbar-toggler collapsed" data-bs-toggle="collapse" data-bs-target="#toc-collapse" title="目录">
+            <span class="fa fa-angle-down"></span>
+        </button>
+    </div>
+
+    
+    <div id="toc-collapse" class="navbar-collapse collapse card bg-body-tertiary">
+        <ul class="nav flex-column">
+            
+            <li class="nav-item" data-bs-level="1"><a href="#第-13-章结果异常与恢复失败" class="nav-link">第 13 章｜结果异常与恢复失败</a>
+              <ul class="nav flex-column">
+            <li class="nav-item" data-bs-level="2"><a href="#131-证据保全与运行中偏差" class="nav-link">13.1 证据保全与运行中偏差</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#132-恢复进度与外部提交" class="nav-link">13.2 恢复进度与外部提交</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#133-恢复失败的边界" class="nav-link">13.3 恢复失败的边界</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#134-回滚受控重放与对账" class="nav-link">13.4 回滚、受控重放与对账</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+              </ul>
+            </li>
+        </ul>
+    </div>
+</div></div>
+                    <div class="col-md-9" role="main">
+
+<h1 id="第-13-章结果异常与恢复失败">第 13 章｜结果异常与恢复失败<a class="headerlink" href="#第-13-章结果异常与恢复失败" title="Permanent link">&para;</a></h1>
+<p>10:06，华东支付看板重启后显示 104 笔，入湖表也多了两行。是源头多发了两条，还是恢复时重复提交？先把同一条入湖链路拆成两条进度：引擎从哪里续读，外部结果已经提交到哪里。</p>
+<p>设看板从入湖表按行统计 10:00–10:05 的支付，sink 只追加，不去重，且这个 window 仍接收迟到支付。以下时间线只看一个分区；恢复点里的 offset 指向下一条要读的记录：</p>
+<ol>
+<li><strong>10:04:50</strong>：Checkpoint 17 完成，下一 offset 为 <code>100</code>；湖表 snapshot S20 已有该窗口的 100 笔。</li>
+<li><strong>10:05:10</strong>：作业读取 offset <code>100</code>、<code>101</code>，分别对应订单 A、B；湖表提交 S21，窗口变成 <code>100 + 2 = 102</code> 笔。Checkpoint 18 尚未完成，作业随即退出。</li>
+<li><strong>10:06:00</strong>：作业从 Checkpoint 17 恢复，重读 A、B。如果 S22 再次追加两笔，看板才会变成 <code>102 + 2 = 104</code>。如果 sink 识别已提交的写入并跳过，仍是 102。重放日志在两种情况下都能看到，<strong>同一批业务消息重放不等于已提交重复</strong>。</li>
+</ol>
+<p>反过来，若 S21 实际未提交，而恢复时跳到 offset <code>102</code>，A、B 就不会入湖：窗口停在 100 笔。告警也是独立的提交边界：即使湖表只留一份，若两次尝试都送达了同一告警，重复通知已经发生，回滚湖表也收不回来。</p>
+<h2 id="131-证据保全与运行中偏差">13.1 证据保全与运行中偏差<a class="headerlink" href="#131-证据保全与运行中偏差" title="Permanent link">&para;</a></h2>
+<p><strong>先保留原始恢复点和 sink 提交证据，再动恢复进度。</strong> 保存 checkpoint ID、完成状态、所引用的 state 文件和各分区 source offset，同时保留湖表 snapshot、事务记录、通知回执与当时的作业版本。若错误仍在扩大，先隔离有副作用的输出；不要为止损让取消作业触发原恢复点的清理。</p>
+<p>如果第一次偏差早于重启，先核对输入与当时生效的规则，而不是从重放找原因：</p>
+<ul>
+<li><strong>Event time</strong> 决定事件归属哪个业务窗口。核对原始时间戳、解析时区，以及记录到达时的 watermark 和迟到策略。正常迟到修正不算错；按承诺应纳入却被丢弃，才算漏。</li>
+<li><strong>维表版本</strong> 决定订单带哪份商户属性。按约定的关联时点，比对订单时间与商户版本的生效区间；用今天的维表重算，不能证明昨天关联正确。</li>
+<li><strong>重复源读</strong> 要同时看事件 ID 和分区、offset。同一事件出现在不同 offset，说明输入已有业务重复；同一分区的同一 offset 读了两遍，则应查读取尝试和恢复记录。两者都还要对照输出，不能用读取次数替代入账次数。</li>
+</ul>
+<h2 id="132-恢复进度与外部提交">13.2 恢复进度与外部提交<a class="headerlink" href="#132-恢复进度与外部提交" title="Permanent link">&para;</a></h2>
+<p>用实际加载的 checkpoint ID 找到各分区的续读位置，再把重读区间与<strong>已提交且对读者可见</strong>的输出对齐。入湖以 snapshot 中受影响的订单为准，不以写入请求或文件已经存在为准。对照 S21、S22 中 A、B 的出现次数，才能把总数多出的两笔归到这次重试。告警按业务告警 ID 查投递方的送达记录，不把发送超时当作未送达。</p>
+<ul>
+<li><strong>已覆盖的区间</strong> 可以重读来恢复内部 state，但对外写入必须能识别已经生效的结果，或在隔离目标里重算后再核对。</li>
+<li><strong>未覆盖的区间</strong> 需要补算并确认提交，不能仅凭 source 进度向前跳。若提交记录无法关联到输入或业务 key，先标为未知，保留原位，不盲目补发。</li>
+</ul>
+<p><a href="https://spark.apache.org/docs/4.0.2/streaming/apis-on-dataframes-and-datasets.html#recovering-from-failures-with-checkpointing">Spark Structured Streaming 4.0.2</a> 默认使用 micro-batch，恢复时依据 checkpoint 中的批次进度和 state，而不是另挑一个 Kafka offset。使用 <a href="https://spark.apache.org/docs/4.0.2/streaming/apis-on-dataframes-and-datasets.html#foreachbatch"><code>foreachBatch</code></a> 时，可让 sink 在同一查询的重试中按 <code>batchId</code> 去重；这要求去重标记与写入一同提交，不能把新 checkpoint 下的批次编号当作全局业务标识。</p>
+<h2 id="133-恢复失败的边界">13.3 恢复失败的边界<a class="headerlink" href="#133-恢复失败的边界" title="Permanent link">&para;</a></h2>
+<p>作业起不来，先确认卡在<strong>读取恢复点、装载 state，还是重新读取输入</strong>。三类失败的修复方向不同：</p>
+<ul>
+<li><strong>输入过期</strong>：逐分区对照恢复 offset 与 source 最早可读位置；CDC 则核对数据库变更日志是否还覆盖续接位置。缺失历史时，跳到最新只能恢复产出，不能补齐原结果。</li>
+<li><strong>Checkpoint 不可读</strong>：区分恢复身份没有权限和引用的文件已经不存在；前者可修复访问，后者不是重新授权就能读回。只留下 metadata 不算保住恢复点。</li>
+<li><strong>旧 state 不兼容</strong>：<a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/ops/state/savepoints/">Flink 2.3 的 savepoint</a> 可用于计划内迁移，但仍要核对 operator ID 与 state 兼容性；普通 checkpoint 取消时可能被清理，见 <a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/ops/state/checkpoints/#retained-checkpoints">checkpoint 保留规则</a>。<a href="https://spark.apache.org/docs/4.0.2/streaming/apis-on-dataframes-and-datasets.html#recovery-semantics-after-changes-in-a-streaming-query">Spark 4.0.2 的 Recovery Semantics</a> 则明确限制复用同一 checkpoint 时对 stateful operation 的变更，包括聚合键数量或类型的变化。</li>
+</ul>
+<p><a href="https://docs.risingwave.com/troubleshoot/troubleshoot-recovery-failure">RisingWave 的恢复排查</a>还列出集群反复进入 recovery 时的资源与网络原因：若 Streaming Node 持续 OOM，或 Meta Node 一直等 worker，先查相应日志和资源，不先归咎于旧 state。作为对照，<a href="https://kafka.apache.org/40/streams/architecture/">Kafka Streams</a> 可重放 changelog 来恢复相应的本地 state store；这回答的是 state 从哪里找回，不证明外部通知已经投递。</p>
+<h2 id="134-回滚受控重放与对账">13.4 回滚、受控重放与对账<a class="headerlink" href="#134-回滚受控重放与对账" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>回滚</strong>：若偏差来自发布变更，且旧版本能读取一份已验证的恢复点，优先评估用旧版本续算。恢复点要早于错误进入 state 的边界；回滚引擎不等于回滚外部结果，仍要单独处理已经提交的区间。</li>
+<li><strong>受控重放或重建</strong>：若原 state 不宜复用，先确认源日志或归档覆盖所需的历史，包括窗口、去重与告警所需的前置记录，以及当时适用的维表版本。固定各输入的重放范围，隔离结果、关闭通知，对账后再安排与实时写入的交接，避免两路同时覆盖同一范围。历史或提交证据不足时，明确不可核实的范围，不承诺完整恢复。</li>
+</ul>
+<p>验收按受影响的<strong>业务 key 和时间范围</strong>做：按区域和五分钟窗口核对笔数与金额，按订单 ID 查缺失、重复和商户版本，按账户及告警 ID 核对投递。还要核对重放与实时的交接是否有空档或重叠。Consumer Lag 归零只说明消费位置追上了，不能证明这些结果完整。</p>
+<p><a href="../00-%E5%BA%8F%E7%AB%A0/#全书总览">全书总览</a> · <a href="../12-%E7%8A%B6%E6%80%81%E5%A2%9E%E9%95%BF%E4%B8%8ECheckpoint/">上一章：状态增长与 Checkpoint</a> · <a href="../14-%E5%B8%B8%E7%94%A8%E6%8C%87%E6%A0%87%E4%B8%8E%E6%95%85%E9%9A%9C%E8%A1%A8%E7%8E%B0/">下一章：常用指标与故障表现</a></p></div>
+            </div>
+        </div>
+
+        <footer class="col-md-12">
+            <hr>
+            <p>用<a href="https://www.mkdocs.org/">MkDocs</a>建立的文档。</p>
+        </footer>
+        <script src="../../js/bootstrap.bundle.min.js"></script>
+        <script>
+            var base_url = "../..",
+                shortcuts = {"help": 191, "next": 78, "previous": 80, "search": 83};
+        </script>
+        <script src="../../js/base.js"></script>
+        <script src="../../assets/mermaid.mjs" type="module"></script>
+        <script src="../../search/main.js"></script>
+
+        <div class="modal" id="mkdocs_search_modal" tabindex="-1" role="dialog" aria-labelledby="searchModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-lg">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h4 class="modal-title" id="searchModalLabel">搜索</h4>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="关闭"></button>
+            </div>
+            <div class="modal-body">
+                <p>从这里您可以搜索这些文档。在下面输入您需要搜索的内容。</p>
+                <form>
+                    <div class="form-group">
+                        <input type="search" class="form-control" placeholder="搜索..." id="mkdocs-search-query" title="在此输入搜索内容">
+                    </div>
+                </form>
+                <div id="mkdocs-search-results" data-no-results-text="没有搜索到结果"></div>
+            </div>
+            <div class="modal-footer">
+            </div>
+        </div>
+    </div>
+</div><div class="modal" id="mkdocs_keyboard_modal" tabindex="-1" role="dialog" aria-labelledby="keyboardModalLabel" aria-hidden="true">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h4 class="modal-title" id="keyboardModalLabel">键盘热键</h4>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="关闭"></button>
+            </div>
+            <div class="modal-body">
+              <table class="table">
+                <thead>
+                  <tr>
+                    <th style="width: 20%;">键</th>
+                    <th>动作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td class="help shortcut"><kbd>?</kbd></td>
+                    <td>打开这个帮助</td>
+                  </tr>
+                  <tr>
+                    <td class="next shortcut"><kbd>n</kbd></td>
+                    <td>下一页面</td>
+                  </tr>
+                  <tr>
+                    <td class="prev shortcut"><kbd>p</kbd></td>
+                    <td>上一页面</td>
+                  </tr>
+                  <tr>
+                    <td class="search shortcut"><kbd>s</kbd></td>
+                    <td>搜索</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="modal-footer">
+            </div>
+        </div>
+    </div>
+</div>
+
+    </body>
+</html>
