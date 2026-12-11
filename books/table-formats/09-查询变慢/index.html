@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="zh_Hans_CN" data-bs-theme="light">
+    <head>
+        <meta charset="utf-8">
+        <meta http-equiv="X-UA-Compatible" content="IE=edge">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        
+        
+        <link rel="canonical" href="https://towardsyou.github.io/books/table-formats/09-%E6%9F%A5%E8%AF%A2%E5%8F%98%E6%85%A2/">
+        <link rel="shortcut icon" href="../../img/favicon.ico">
+        <title>09 · 返回行数没变，查询却慢了 - Towardsyou 的书架</title>
+        <link href="../../css/bootstrap.min.css" rel="stylesheet">
+        <link href="../../css/fontawesome.min.css" rel="stylesheet">
+        <link href="../../css/brands.min.css" rel="stylesheet">
+        <link href="../../css/solid.min.css" rel="stylesheet">
+        <link href="../../css/v4-font-face.min.css" rel="stylesheet">
+        <link href="../../css/base.css" rel="stylesheet"> 
+    </head>
+
+    <body>
+        <div class="navbar fixed-top navbar-expand-lg navbar-dark bg-primary">
+            <div class="container">
+                <a class="navbar-brand" href="../..">Towardsyou 的书架</a>
+                <!-- Expander button -->
+                <button type="button" class="navbar-toggler" data-bs-toggle="collapse" data-bs-target="#navbar-collapse" aria-controls="navbar-collapse" aria-expanded="false" aria-label="Toggle navigation">
+                    <span class="navbar-toggler-icon"></span>
+                </button>
+
+                <!-- Expanded navigation -->
+                <div id="navbar-collapse" class="navbar-collapse collapse">
+
+                    <ul class="nav navbar-nav ms-md-auto">
+                        <li class="nav-item">
+                            <a href="#" class="nav-link" data-bs-toggle="modal" data-bs-target="#mkdocs_search_modal">
+                                <i class="fa fa-search"></i> 搜索
+                            </a>
+                        </li>
+                            <li class="nav-item">
+                                <a href="https://github.com/Towardsyou/practice/edit/master/docs/table-formats/09-查询变慢.md" class="nav-link">在Towardsyou/practice上编辑
+                                    </a>
+                            </li>
+                    </ul>
+                </div>
+            </div>
+        </div>
+
+        <div class="container">
+            <div class="row">
+                    <div class="col-md-3"><div class="navbar-expand-md bs-sidebar hidden-print affix" role="complementary">
+    <div class="navbar-header">
+        <button type="button" class="navbar-toggler collapsed" data-bs-toggle="collapse" data-bs-target="#toc-collapse" title="目录">
+            <span class="fa fa-angle-down"></span>
+        </button>
+    </div>
+
+    
+    <div id="toc-collapse" class="navbar-collapse collapse card bg-body-tertiary">
+        <ul class="nav flex-column">
+            
+            <li class="nav-item" data-bs-level="1"><a href="#09-返回行数没变查询却慢了" class="nav-link">09 · 返回行数没变，查询却慢了</a>
+              <ul class="nav flex-column">
+            <li class="nav-item" data-bs-level="2"><a href="#建立可比的基线" class="nav-link">建立可比的基线</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#用-metadata-证实重写对象" class="nav-link">用 metadata 证实重写对象</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#用结果和延迟双重验收" class="nav-link">用结果和延迟双重验收</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+              </ul>
+            </li>
+        </ul>
+    </div>
+</div></div>
+                    <div class="col-md-9" role="main">
+
+<h1 id="09-返回行数没变查询却慢了">09 · 返回行数没变，查询却慢了<a class="headerlink" href="#09-返回行数没变查询却慢了" title="Permanent link">&para;</a></h1>
+<p><a href="../00-%E5%BA%8F%E7%AB%A0/">全书目录</a> · <a href="../08-%E5%B7%B2%E5%86%99%E5%85%A5%E4%BD%86%E6%9F%A5%E4%B8%8D%E5%88%B0/">上一章</a> · <a href="../10-%E5%8E%86%E5%8F%B2%E8%AF%BB%E4%B8%8D%E5%88%B0%E4%B8%8E%E6%96%87%E4%BB%B6%E7%BC%BA%E5%A4%B1/">下一章：历史版本读不到，清理后文件缺失</a></p>
+<p>最近一小时的事件查询仍返回差不多 10 万行，但 P95 从 3 秒涨到 12 秒。小文件、筛选退化和计算资源拥堵都能表现为这条曲线。<strong>先拆开等待、规划和执行，再决定动 metadata、数据文件还是资源。</strong> 返回行数甚至扫描字节相同，也不能排除文件打开或 delete 合并的额外工作。</p>
+<h2 id="建立可比的基线">建立可比的基线<a class="headerlink" href="#建立可比的基线" title="Permanent link">&para;</a></h2>
+<ul>
+<li>固定一个业务窗口、投影列、过滤条件和 engine/connector 版本，记录实际 snapshot ID。比较两个历史版本时，先确认这段窗口的逻辑数据有没有修正；做一次 rewrite 的前后对比时，优先使用没有并发业务更新的范围，或对账排除正常变更。</li>
+<li>记录冷热缓存和并发负载。把查询时间拆成排队等待、scan planning 与执行；具体计时边界以 engine 为准。不同阶段的等待不能只靠总耗时反推。</li>
+<li>记录候选与实际打开的数据文件、读取字节，以及 delete 或 log 的量。先用这些指标分流，不要先开一次全表 compaction 再看是否变快。</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>观测</th>
+<th>下一条证据</th>
+<th>有证据再处理</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Planning 增长，执行接近原来</td>
+<td>manifest 数量增加，planner 为同一窗口访问了更多 metadata；排除 catalog 或对象存储请求普遍变慢</td>
+<td>仅当 manifest 组织是主因时做 metadata rewrite；若读 metadata 的请求本身普遍变慢，先从相同时间的存储与 catalog 指标找证据</td>
+</tr>
+<tr>
+<td>读取字节接近，打开文件数大涨</td>
+<td>命中 partition 的文件明显变小，任务用时主要在大量读取请求</td>
+<td>在受影响 partition 小范围合并小文件；若每分钟仍在补入一批同样的小文件，回到写入分布和调度</td>
+</tr>
+<tr>
+<td>返回相同，读取字节增加</td>
+<td>下推条件变了，或候选文件范围更宽；区分新旧 partition spec 与缺失的列统计</td>
+<td>恢复可下推的条件，或试着让数据按查询字段聚集；单纯将文件做大不一定减少读量</td>
+</tr>
+<tr>
+<td>文件和字节大致相同，更新密集区域更慢</td>
+<td>delete files 匹配集中在同一批 data file，或 MoR 的 log 长度和未完成 compaction 上升</td>
+<td>对受影响的 data file/file group 维护，观察合并工作量；不要用读陈旧数据来伪造延迟改善</td>
+</tr>
+<tr>
+<td>扫描工作量不变，等待或存储请求时间上升</td>
+<td>同时段其他表查询也变慢，executor 排队、存储限流或网络延迟升高</td>
+<td>先错峰或隔离维护任务，并查共享资源；布局重写本身也会消耗这部分资源</td>
+</tr>
+</tbody>
+</table>
+<h2 id="用-metadata-证实重写对象">用 metadata 证实重写对象<a class="headerlink" href="#用-metadata-证实重写对象" title="Permanent link">&para;</a></h2>
+<p><strong>Iceberg 1.9.2 + Spark</strong> 可以用 <code>files</code> 观察当前 snapshot 的 data/delete files、大小和 <code>content</code> 类型，用 <code>manifests</code> 观察 manifest 的数量及组织。在诊断时把 metadata 的快照版本与查询对应。<code>files</code> 列的是表级候选信息，不等于某查询打开了所有这些文件；它的 data file <code>record_count</code> 也不等于套用 delete 之后的可见行数。还需要查询计划和运行统计。<a href="https://iceberg.apache.org/docs/1.9.2/spark-queries/#inspecting-tables">Iceberg：Inspecting tables</a></p>
+<ul>
+<li><strong>规划多读 metadata</strong>：在证据指向 manifest 组织时尝试 <code>rewrite_manifests</code>；它不会把小 Parquet 合成大 Parquet。</li>
+<li><strong>打开小文件或读时套 delete 的工作太多</strong>：限定范围测试 <code>rewrite_data_files</code>，验证实际被重写、仍引用的 delete files 与执行变化。不要承诺一次 rewrite 能清掉所有 delete，更不要直接删除它们。若 rewrite 与前台提交冲突或抢资源，减小批次、避开热点或暂停本次维护。<a href="https://iceberg.apache.org/docs/1.9.2/spark-procedures/#rewrite_data_files">Iceberg 1.9.2：Spark Procedures</a></li>
+<li><strong>Hudi 1.0.2 MoR 对照</strong>：查看受影响 file group 的 log 与 timeline 上 compaction 从调度到完成的进度。即使 base file 不小，snapshot query 仍可能因大量合并而慢。Compaction 把 log 归并进新 base file；改用 read-optimized query 虽可能少做合并，却可能读不到同样新的更新，不能算同等保证下的修复。<a href="https://hudi.apache.org/docs/1.0.2/compaction/">Hudi：Compaction</a></li>
+</ul>
+<h2 id="用结果和延迟双重验收">用结果和延迟双重验收<a class="headerlink" href="#用结果和延迟双重验收" title="Permanent link">&para;</a></h2>
+<p>例如（教学数据），同一已冻结的一小时窗口合并前读 720 个文件，合并后读 60 个，读取字节接近，两个版本返回的事件 ID 与计数相同，执行 P95 明显下降，而 planning 时间变化不大。这支持「文件打开过多」的假设，不支持「manifest 不够少」。若命中相同但延迟几乎没变，或者并发写入的可见延迟变差，就不能宣布修复成功。对订单查询，还要抽样确认删除不复活、<code>revision</code> 未退回；延迟回落不能以读到旧状态为代价。</p></div>
+            </div>
+        </div>
+
+        <footer class="col-md-12">
+            <hr>
+            <p>用<a href="https://www.mkdocs.org/">MkDocs</a>建立的文档。</p>
+        </footer>
+        <script src="../../js/bootstrap.bundle.min.js"></script>
+        <script>
+            var base_url = "../..",
+                shortcuts = {"help": 191, "next": 78, "previous": 80, "search": 83};
+        </script>
+        <script src="../../js/base.js"></script>
+        <script src="../../assets/mermaid.mjs" type="module"></script>
+        <script src="../../search/main.js"></script>
+
+        <div class="modal" id="mkdocs_search_modal" tabindex="-1" role="dialog" aria-labelledby="searchModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-lg">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h4 class="modal-title" id="searchModalLabel">搜索</h4>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="关闭"></button>
+            </div>
+            <div class="modal-body">
+                <p>从这里您可以搜索这些文档。在下面输入您需要搜索的内容。</p>
+                <form>
+                    <div class="form-group">
+                        <input type="search" class="form-control" placeholder="搜索..." id="mkdocs-search-query" title="在此输入搜索内容">
+                    </div>
+                </form>
+                <div id="mkdocs-search-results" data-no-results-text="没有搜索到结果"></div>
+            </div>
+            <div class="modal-footer">
+            </div>
+        </div>
+    </div>
+</div><div class="modal" id="mkdocs_keyboard_modal" tabindex="-1" role="dialog" aria-labelledby="keyboardModalLabel" aria-hidden="true">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h4 class="modal-title" id="keyboardModalLabel">键盘热键</h4>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="关闭"></button>
+            </div>
+            <div class="modal-body">
+              <table class="table">
+                <thead>
+                  <tr>
+                    <th style="width: 20%;">键</th>
+                    <th>动作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td class="help shortcut"><kbd>?</kbd></td>
+                    <td>打开这个帮助</td>
+                  </tr>
+                  <tr>
+                    <td class="next shortcut"><kbd>n</kbd></td>
+                    <td>下一页面</td>
+                  </tr>
+                  <tr>
+                    <td class="prev shortcut"><kbd>p</kbd></td>
+                    <td>上一页面</td>
+                  </tr>
+                  <tr>
+                    <td class="search shortcut"><kbd>s</kbd></td>
+                    <td>搜索</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="modal-footer">
+            </div>
+        </div>
+    </div>
+</div>
+
+    </body>
+</html>

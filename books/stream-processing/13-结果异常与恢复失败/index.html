@@ -59,19 +59,31 @@
             
             <li class="nav-item" data-bs-level="1"><a href="#第-13-章结果异常与恢复失败" class="nav-link">第 13 章｜结果异常与恢复失败</a>
               <ul class="nav flex-column">
-            <li class="nav-item" data-bs-level="2"><a href="#131-证据保全与运行中偏差" class="nav-link">13.1 证据保全与运行中偏差</a>
+            <li class="nav-item" data-bs-level="2"><a href="#贯穿例子重启后多出的两笔" class="nav-link">贯穿例子：重启后多出的两笔</a>
               <ul class="nav flex-column">
               </ul>
             </li>
-            <li class="nav-item" data-bs-level="2"><a href="#132-恢复进度与外部提交" class="nav-link">13.2 恢复进度与外部提交</a>
+            <li class="nav-item" data-bs-level="2"><a href="#131-证据保全" class="nav-link">13.1 证据保全</a>
               <ul class="nav flex-column">
               </ul>
             </li>
-            <li class="nav-item" data-bs-level="2"><a href="#133-恢复失败的边界" class="nav-link">13.3 恢复失败的边界</a>
+            <li class="nav-item" data-bs-level="2"><a href="#132-运行中就出现的偏差" class="nav-link">13.2 运行中就出现的偏差</a>
               <ul class="nav flex-column">
               </ul>
             </li>
-            <li class="nav-item" data-bs-level="2"><a href="#134-回滚受控重放与对账" class="nav-link">13.4 回滚、受控重放与对账</a>
+            <li class="nav-item" data-bs-level="2"><a href="#133-重启后的偏差恢复进度与外部提交" class="nav-link">13.3 重启后的偏差：恢复进度与外部提交</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#134-恢复失败的边界" class="nav-link">13.4 恢复失败的边界</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#135-回滚受控重放与对账" class="nav-link">13.5 回滚、受控重放与对账</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#小结" class="nav-link">小结</a>
               <ul class="nav flex-column">
               </ul>
             </li>
@@ -83,43 +95,145 @@
                     <div class="col-md-9" role="main">
 
 <h1 id="第-13-章结果异常与恢复失败">第 13 章｜结果异常与恢复失败<a class="headerlink" href="#第-13-章结果异常与恢复失败" title="Permanent link">&para;</a></h1>
-<p>10:06，华东支付看板重启后显示 104 笔，入湖表也多了两行。是源头多发了两条，还是恢复时重复提交？先把同一条入湖链路拆成两条进度：引擎从哪里续读，外部结果已经提交到哪里。</p>
-<p>设看板从入湖表按行统计 10:00–10:05 的支付，sink 只追加，不去重，且这个 window 仍接收迟到支付。以下时间线只看一个分区；恢复点里的 offset 指向下一条要读的记录：</p>
-<ol>
-<li><strong>10:04:50</strong>：Checkpoint 17 完成，下一 offset 为 <code>100</code>；湖表 snapshot S20 已有该窗口的 100 笔。</li>
-<li><strong>10:05:10</strong>：作业读取 offset <code>100</code>、<code>101</code>，分别对应订单 A、B；湖表提交 S21，窗口变成 <code>100 + 2 = 102</code> 笔。Checkpoint 18 尚未完成，作业随即退出。</li>
-<li><strong>10:06:00</strong>：作业从 Checkpoint 17 恢复，重读 A、B。如果 S22 再次追加两笔，看板才会变成 <code>102 + 2 = 104</code>。如果 sink 识别已提交的写入并跳过，仍是 102。重放日志在两种情况下都能看到，<strong>同一批业务消息重放不等于已提交重复</strong>。</li>
-</ol>
-<p>反过来，若 S21 实际未提交，而恢复时跳到 offset <code>102</code>，A、B 就不会入湖：窗口停在 100 笔。告警也是独立的提交边界：即使湖表只留一份，若两次尝试都送达了同一告警，重复通知已经发生，回滚湖表也收不回来。</p>
-<h2 id="131-证据保全与运行中偏差">13.1 证据保全与运行中偏差<a class="headerlink" href="#131-证据保全与运行中偏差" title="Permanent link">&para;</a></h2>
-<p><strong>先保留原始恢复点和 sink 提交证据，再动恢复进度。</strong> 保存 checkpoint ID、完成状态、所引用的 state 文件和各分区 source offset，同时保留湖表 snapshot、事务记录、通知回执与当时的作业版本。若错误仍在扩大，先隔离有副作用的输出；不要为止损让取消作业触发原恢复点的清理。</p>
-<p>如果第一次偏差早于重启，先核对输入与当时生效的规则，而不是从重放找原因：</p>
+<p>作业重启后，看板多了两笔，入湖表也多了两行。可能是源头多发了，也可能是恢复时重复提交，还可能早在重启前就算错了。另一种更糟的情况是：作业根本起不来。本章要回答：<strong>结果不对时，怎样判断错误出在哪一层？恢复失败时，卡在哪一步？该回滚还是重建，又怎样证明修好了？</strong></p>
+<p><strong>本章结论</strong></p>
 <ul>
-<li><strong>Event time</strong> 决定事件归属哪个业务窗口。核对原始时间戳、解析时区，以及记录到达时的 watermark 和迟到策略。正常迟到修正不算错；按承诺应纳入却被丢弃，才算漏。</li>
-<li><strong>维表版本</strong> 决定订单带哪份商户属性。按约定的关联时点，比对订单时间与商户版本的生效区间；用今天的维表重算，不能证明昨天关联正确。</li>
-<li><strong>重复源读</strong> 要同时看事件 ID 和分区、offset。同一事件出现在不同 offset，说明输入已有业务重复；同一分区的同一 offset 读了两遍，则应查读取尝试和恢复记录。两者都还要对照输出，不能用读取次数替代入账次数。</li>
+<li><strong>先保全证据，再动恢复进度。</strong> 恢复点、source offset、目标端提交记录和通知回执，一旦被清理就无法再核对。（13.1）</li>
+<li><strong>偏差早于重启，就查输入和规则，不查重放。</strong> 重点是 event time 归属、维表版本和重复源读。（13.2）</li>
+<li><strong>偏差出现在重启后，要把引擎的续读位置和外部已提交、可见的输出对齐。</strong> 重放日志不等于已提交重复。（13.3）</li>
+<li><strong>作业起不来，先确认卡在读取恢复点、装载 state，还是重新读取输入。</strong> 三类失败的修复方向不同。（13.4）</li>
+<li><strong>回滚引擎不等于回滚外部结果。</strong> 重建要固定重放范围、隔离输出、对账后再交接；验收按业务 key 和时间范围做，consumer lag 归零不能证明结果完整。（13.5）</li>
 </ul>
-<h2 id="132-恢复进度与外部提交">13.2 恢复进度与外部提交<a class="headerlink" href="#132-恢复进度与外部提交" title="Permanent link">&para;</a></h2>
-<p>用实际加载的 checkpoint ID 找到各分区的续读位置，再把重读区间与<strong>已提交且对读者可见</strong>的输出对齐。入湖以 snapshot 中受影响的订单为准，不以写入请求或文件已经存在为准。对照 S21、S22 中 A、B 的出现次数，才能把总数多出的两笔归到这次重试。告警按业务告警 ID 查投递方的送达记录，不把发送超时当作未送达。</p>
+<p><strong>前提</strong></p>
 <ul>
-<li><strong>已覆盖的区间</strong> 可以重读来恢复内部 state，但对外写入必须能识别已经生效的结果，或在隔离目标里重算后再核对。</li>
-<li><strong>未覆盖的区间</strong> 需要补算并确认提交，不能仅凭 source 进度向前跳。若提交记录无法关联到输入或业务 key，先标为未知，保留原位，不盲目补发。</li>
+<li>看板从入湖表按行统计 10:00–10:05 的支付。</li>
+<li>sink 只追加、不去重；这个 window 仍接收迟到支付。</li>
+<li>下面的时间线只看一个分区；恢复点里的 offset 指向下一条要读的记录。</li>
 </ul>
-<p><a href="https://spark.apache.org/docs/4.0.2/streaming/apis-on-dataframes-and-datasets.html#recovering-from-failures-with-checkpointing">Spark Structured Streaming 4.0.2</a> 默认使用 micro-batch，恢复时依据 checkpoint 中的批次进度和 state，而不是另挑一个 Kafka offset。使用 <a href="https://spark.apache.org/docs/4.0.2/streaming/apis-on-dataframes-and-datasets.html#foreachbatch"><code>foreachBatch</code></a> 时，可让 sink 在同一查询的重试中按 <code>batchId</code> 去重；这要求去重标记与写入一同提交，不能把新 checkpoint 下的批次编号当作全局业务标识。</p>
-<h2 id="133-恢复失败的边界">13.3 恢复失败的边界<a class="headerlink" href="#133-恢复失败的边界" title="Permanent link">&para;</a></h2>
-<p>作业起不来，先确认卡在<strong>读取恢复点、装载 state，还是重新读取输入</strong>。三类失败的修复方向不同：</p>
+<h2 id="贯穿例子重启后多出的两笔">贯穿例子：重启后多出的两笔<a class="headerlink" href="#贯穿例子重启后多出的两笔" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>时刻</th>
+<th>发生了什么</th>
+<th style="text-align: right;">窗口笔数</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>10:04:50</td>
+<td>Checkpoint 17 完成，下一 offset 为 <code>100</code>；湖表 snapshot S20 已有该窗口的 100 笔</td>
+<td style="text-align: right;">100</td>
+</tr>
+<tr>
+<td>10:05:10</td>
+<td>作业读取 offset <code>100</code>、<code>101</code>，即订单 A、B；湖表提交 S21。Checkpoint 18 尚未完成，作业随即退出</td>
+<td style="text-align: right;">102</td>
+</tr>
+<tr>
+<td>10:06:00</td>
+<td>作业从 Checkpoint 17 恢复，重读 A、B</td>
+<td style="text-align: right;">见下</td>
+</tr>
+</tbody>
+</table>
+<p>10:06:00 之后有三种可能：</p>
 <ul>
-<li><strong>输入过期</strong>：逐分区对照恢复 offset 与 source 最早可读位置；CDC 则核对数据库变更日志是否还覆盖续接位置。缺失历史时，跳到最新只能恢复产出，不能补齐原结果。</li>
-<li><strong>Checkpoint 不可读</strong>：区分恢复身份没有权限和引用的文件已经不存在；前者可修复访问，后者不是重新授权就能读回。只留下 metadata 不算保住恢复点。</li>
-<li><strong>旧 state 不兼容</strong>：<a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/ops/state/savepoints/">Flink 2.3 的 savepoint</a> 可用于计划内迁移，但仍要核对 operator ID 与 state 兼容性；普通 checkpoint 取消时可能被清理，见 <a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/ops/state/checkpoints/#retained-checkpoints">checkpoint 保留规则</a>。<a href="https://spark.apache.org/docs/4.0.2/streaming/apis-on-dataframes-and-datasets.html#recovery-semantics-after-changes-in-a-streaming-query">Spark 4.0.2 的 Recovery Semantics</a> 则明确限制复用同一 checkpoint 时对 stateful operation 的变更，包括聚合键数量或类型的变化。</li>
+<li><strong>S22 再次追加两笔</strong>：<code>102 + 2 = 104</code>，这是已提交的重复。</li>
+<li><strong>sink 识别已提交的写入并跳过</strong>：仍是 102。两种情况下都能在日志里看到重放，所以<strong>同一批业务消息被重放，不等于已提交重复</strong>。</li>
+<li><strong>S21 实际未提交，恢复时却跳到 offset <code>102</code></strong>：A、B 不会入湖，窗口停在 100，这是遗漏。</li>
 </ul>
-<p><a href="https://docs.risingwave.com/troubleshoot/troubleshoot-recovery-failure">RisingWave 的恢复排查</a>还列出集群反复进入 recovery 时的资源与网络原因：若 Streaming Node 持续 OOM，或 Meta Node 一直等 worker，先查相应日志和资源，不先归咎于旧 state。作为对照，<a href="https://kafka.apache.org/40/streams/architecture/">Kafka Streams</a> 可重放 changelog 来恢复相应的本地 state store；这回答的是 state 从哪里找回，不证明外部通知已经投递。</p>
-<h2 id="134-回滚受控重放与对账">13.4 回滚、受控重放与对账<a class="headerlink" href="#134-回滚受控重放与对账" title="Permanent link">&para;</a></h2>
+<p><strong>告警是独立的提交边界。</strong> 即使湖表只留下一份，若两次尝试都把同一条告警送达，重复通知已经发生，回滚湖表也收不回来。</p>
+<p>下图是本章的分诊路径：</p>
+<div class="mermaid">flowchart LR
+  S["结果异常"] --&gt; E["13.1 先保全证据"]
+  E --&gt; Q{"偏差何时首次出现？"}
+  Q -- "早于重启" --&gt; R["13.2 输入与规则"]
+  Q -- "重启之后" --&gt; C["13.3 续读位置与外部提交"]
+  Q -- "作业起不来" --&gt; F["13.4 恢复失败的边界"]
+  R --&gt; X["13.5 回滚、重放与对账"]
+  C --&gt; X
+  F --&gt; X</div>
+<h2 id="131-证据保全">13.1 证据保全<a class="headerlink" href="#131-证据保全" title="Permanent link">&para;</a></h2>
+<p><strong>先保留原始恢复点和 sink 提交证据，再动恢复进度。</strong></p>
 <ul>
-<li><strong>回滚</strong>：若偏差来自发布变更，且旧版本能读取一份已验证的恢复点，优先评估用旧版本续算。恢复点要早于错误进入 state 的边界；回滚引擎不等于回滚外部结果，仍要单独处理已经提交的区间。</li>
-<li><strong>受控重放或重建</strong>：若原 state 不宜复用，先确认源日志或归档覆盖所需的历史，包括窗口、去重与告警所需的前置记录，以及当时适用的维表版本。固定各输入的重放范围，隔离结果、关闭通知，对账后再安排与实时写入的交接，避免两路同时覆盖同一范围。历史或提交证据不足时，明确不可核实的范围，不承诺完整恢复。</li>
+<li><strong>恢复侧</strong>：checkpoint ID、完成状态、它引用的 state 文件、各分区的 source offset。</li>
+<li><strong>外部侧</strong>：湖表 snapshot、事务记录、通知回执。</li>
+<li><strong>版本</strong>：当时的作业版本。</li>
 </ul>
-<p>验收按受影响的<strong>业务 key 和时间范围</strong>做：按区域和五分钟窗口核对笔数与金额，按订单 ID 查缺失、重复和商户版本，按账户及告警 ID 核对投递。还要核对重放与实时的交接是否有空档或重叠。Consumer Lag 归零只说明消费位置追上了，不能证明这些结果完整。</p>
+<p><strong>错误仍在扩大时，先隔离有副作用的输出。</strong> 但不要为了止损去取消作业，以致触发原恢复点的清理。</p>
+<h2 id="132-运行中就出现的偏差">13.2 运行中就出现的偏差<a class="headerlink" href="#132-运行中就出现的偏差" title="Permanent link">&para;</a></h2>
+<p><strong>第一次偏差早于重启时，先核对输入和当时生效的规则，而不是从重放找原因。</strong></p>
+<ul>
+<li><strong>Event time</strong>：决定事件归属哪个业务窗口。</li>
+<li>核对原始时间戳、解析时区，以及记录到达时的 watermark 和迟到策略（见<a href="../03-%E7%BB%93%E6%9E%9C%E6%97%B6%E6%9C%BA/">第 3 章</a>）。</li>
+<li>正常的迟到修正不算错；按承诺应纳入却被丢弃，才算漏。</li>
+<li><strong>维表版本</strong>：决定订单带上哪一份商户属性。</li>
+<li>按约定的关联时点，比对订单时间与商户版本的生效区间（见<a href="../10-%E5%AE%9E%E6%97%B6ETL%E4%B8%8E%E5%85%A5%E6%B9%96/">第 10 章</a>）。</li>
+<li>用今天的维表重算，证明不了昨天关联正确。</li>
+<li><strong>重复源读</strong>：要同时看事件 ID 和分区、offset。</li>
+<li>同一事件出现在不同 offset：输入里已有业务重复。</li>
+<li>同一分区的同一 offset 读了两遍：查读取尝试和恢复记录。</li>
+<li>两种情况都要对照输出，不能用读取次数代替入账次数。</li>
+</ul>
+<h2 id="133-重启后的偏差恢复进度与外部提交">13.3 重启后的偏差：恢复进度与外部提交<a class="headerlink" href="#133-重启后的偏差恢复进度与外部提交" title="Permanent link">&para;</a></h2>
+<p><strong>用实际加载的 checkpoint ID 找到各分区的续读位置，再把重读区间与已提交且对读者可见的输出对齐。</strong></p>
+<ul>
+<li><strong>入湖</strong>：以 snapshot 中受影响的订单为准，不以写入请求或文件是否存在为准。对照 S21、S22 中 A、B 各出现几次，才能把多出的两笔归到这次重试。</li>
+<li><strong>告警</strong>：按业务告警 ID 查投递方的送达记录，不把发送超时当成未送达（见<a href="../09-%E5%AE%9E%E6%97%B6%E5%91%8A%E8%AD%A6/">第 9 章</a>）。</li>
+</ul>
+<p><strong>对齐之后，按区间处理：</strong></p>
+<ul>
+<li><strong>已被外部覆盖的区间</strong>：可以重读来恢复内部 state，但对外写入必须能识别已经生效的结果，或者在隔离目标里重算后再核对。</li>
+<li><strong>未被覆盖的区间</strong>：需要补算并确认提交，不能只凭 source 进度往前跳。</li>
+<li><strong>无法判断的区间</strong>：提交记录关联不到输入或业务 key 时，先标为未知、保留原位，不盲目补发。</li>
+</ul>
+<p><strong>Spark 的做法</strong>：<a href="https://spark.apache.org/docs/4.0.2/streaming/apis-on-dataframes-and-datasets.html#recovering-from-failures-with-checkpointing">Spark Structured Streaming 4.0.2</a> 默认使用 micro-batch，恢复时依据 checkpoint 中的批次进度和 state，而不是另挑一个 Kafka offset。使用 <a href="https://spark.apache.org/docs/4.0.2/streaming/apis-on-dataframes-and-datasets.html#foreachbatch"><code>foreachBatch</code></a> 时，可以让 sink 在同一查询的重试中按 <code>batchId</code> 去重。前提是去重标记和写入一起提交；新 checkpoint 下的批次编号也不能当成全局业务标识（见<a href="../07-%E5%A4%96%E9%83%A8%E5%8F%AF%E8%A7%81%E7%BB%93%E6%9E%9C/">第 7 章</a>）。</p>
+<h2 id="134-恢复失败的边界">13.4 恢复失败的边界<a class="headerlink" href="#134-恢复失败的边界" title="Permanent link">&para;</a></h2>
+<p><strong>作业起不来时，先确认卡在哪一步。</strong> 三类失败的修复方向不同：</p>
+<ul>
+<li><strong>输入过期</strong>：重新读取输入时，需要的数据已经不在了。</li>
+<li>逐分区对照恢复 offset 与 source 最早可读的位置；CDC 则核对数据库变更日志是否仍覆盖续接位置。</li>
+<li>历史已经缺失时，跳到最新位置只能恢复产出，补不齐原结果。</li>
+<li><strong>Checkpoint 不可读</strong>：读取恢复点失败。</li>
+<li>区分是恢复身份没有权限，还是引用的文件已经不存在。前者修复访问即可，后者重新授权也读不回。</li>
+<li>只留下 metadata 不算保住了恢复点。</li>
+<li><strong>旧 state 不兼容</strong>：装载 state 失败。</li>
+<li><strong>Flink</strong>：<a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/ops/state/savepoints/">Flink 2.3 的 savepoint</a> 可用于计划内迁移，但仍要核对 operator ID 与 state 兼容性。普通 checkpoint 在取消作业时可能被清理，见 <a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/ops/state/checkpoints/#retained-checkpoints">checkpoint 保留规则</a>。</li>
+<li><strong>Spark</strong>：<a href="https://spark.apache.org/docs/4.0.2/streaming/apis-on-dataframes-and-datasets.html#recovery-semantics-after-changes-in-a-streaming-query">Spark 4.0.2 的 Recovery Semantics</a> 明确限制了复用同一 checkpoint 时对 stateful operation 的变更，包括聚合键的数量或类型变化。</li>
+</ul>
+<p><strong>也可能不是 state 的问题。</strong> <a href="https://docs.risingwave.com/troubleshoot/troubleshoot-recovery-failure">RisingWave 的恢复排查</a>列出了集群反复进入 recovery 的资源和网络原因：Streaming Node 持续 OOM，或 Meta Node 一直等 worker 时，先查相应的日志和资源，不先归咎于旧 state。</p>
+<p><strong>可作为对照</strong>：<a href="https://kafka.apache.org/40/streams/architecture/">Kafka Streams</a> 可以重放 changelog 来恢复本地 state store。这回答的是 state 从哪里找回，不证明外部通知已经投递。</p>
+<h2 id="135-回滚受控重放与对账">13.5 回滚、受控重放与对账<a class="headerlink" href="#135-回滚受控重放与对账" title="Permanent link">&para;</a></h2>
+<p><strong>两条修复路径：</strong></p>
+<ul>
+<li><strong>回滚</strong>：偏差来自一次发布变更，且旧版本能读取一份已验证的恢复点时，优先评估用旧版本续算。</li>
+<li>恢复点要早于错误进入 state 的边界。</li>
+<li>回滚引擎不等于回滚外部结果，已提交的区间仍要单独处理。</li>
+<li><strong>受控重放或重建</strong>：原 state 不宜复用时采用。</li>
+<li><strong>确认历史够用</strong>：源日志或归档覆盖所需的历史，包括窗口、去重和告警所需的前置记录，以及当时适用的维表版本。</li>
+<li><strong>固定范围并隔离</strong>：固定各输入的重放范围，隔离输出结果、关闭通知。</li>
+<li><strong>对账后交接</strong>：对账通过后，再安排与实时写入的交接，避免两路同时覆盖同一范围。</li>
+<li>历史或提交证据不足时，明确哪些范围无法核实，不承诺完整恢复。</li>
+</ul>
+<p><strong>验收按受影响的业务 key 和时间范围做：</strong></p>
+<ul>
+<li><strong>看板</strong>：按区域和五分钟窗口核对笔数与金额。</li>
+<li><strong>入湖</strong>：按订单 ID 查缺失、重复和商户版本。</li>
+<li><strong>告警</strong>：按账户和告警 ID 核对投递。</li>
+<li><strong>交接</strong>：核对重放与实时写入之间有没有空档或重叠。</li>
+</ul>
+<p>Consumer lag 归零只说明消费位置追上了，不能证明这些结果完整。</p>
+<h2 id="小结">小结<a class="headerlink" href="#小结" title="Permanent link">&para;</a></h2>
+<p>回到开头的问题：</p>
+<ul>
+<li><strong>错误出在哪一层</strong>：先保全证据（13.1），再看偏差首次出现的时间。早于重启，查 event time、维表版本和源端重复（13.2）；重启之后，把续读位置和外部已提交的输出逐区间对齐（13.3）。</li>
+<li><strong>恢复失败卡在哪</strong>：读不到恢复点、装不进 state，还是输入已过期，三者修法不同；也可能只是资源问题（13.4）。</li>
+<li><strong>回滚还是重建</strong>：旧版本能读一份早于错误的恢复点就回滚；否则在隔离环境里受控重放。两种都要单独处理已经提交到外部的结果（13.5）。</li>
+<li><strong>怎样证明修好</strong>：按业务 key 和时间范围对账，并检查重放与实时的交接（13.5）。</li>
+</ul>
+<p>回到例子：多出的两笔要看 S21、S22 里 A、B 各出现几次。出现两次，是 sink 没有识别已提交的写入；只出现一次，问题就在别处，比如源端重复或规则变化。</p>
+<p>前三章分别从「慢」「大」「错」切入。下一章把常用指标放在同一条时间轴上，对照这些故障各自的曲线走势。</p>
 <p><a href="../00-%E5%BA%8F%E7%AB%A0/#全书总览">全书总览</a> · <a href="../12-%E7%8A%B6%E6%80%81%E5%A2%9E%E9%95%BF%E4%B8%8ECheckpoint/">上一章：状态增长与 Checkpoint</a> · <a href="../14-%E5%B8%B8%E7%94%A8%E6%8C%87%E6%A0%87%E4%B8%8E%E6%95%85%E9%9A%9C%E8%A1%A8%E7%8E%B0/">下一章：常用指标与故障表现</a></p></div>
             </div>
         </div>

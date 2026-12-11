@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="zh_Hans_CN" data-bs-theme="light">
+    <head>
+        <meta charset="utf-8">
+        <meta http-equiv="X-UA-Compatible" content="IE=edge">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        
+        
+        <link rel="canonical" href="https://towardsyou.github.io/books/table-formats/06-CDC%E5%8E%BB%E9%87%8D%E9%A1%BA%E5%BA%8F%E4%B8%8E%E5%88%A0%E9%99%A4/">
+        <link rel="shortcut icon" href="../../img/favicon.ico">
+        <title>06 · CDC 去重、顺序与删除 - Towardsyou 的书架</title>
+        <link href="../../css/bootstrap.min.css" rel="stylesheet">
+        <link href="../../css/fontawesome.min.css" rel="stylesheet">
+        <link href="../../css/brands.min.css" rel="stylesheet">
+        <link href="../../css/solid.min.css" rel="stylesheet">
+        <link href="../../css/v4-font-face.min.css" rel="stylesheet">
+        <link href="../../css/base.css" rel="stylesheet"> 
+    </head>
+
+    <body>
+        <div class="navbar fixed-top navbar-expand-lg navbar-dark bg-primary">
+            <div class="container">
+                <a class="navbar-brand" href="../..">Towardsyou 的书架</a>
+                <!-- Expander button -->
+                <button type="button" class="navbar-toggler" data-bs-toggle="collapse" data-bs-target="#navbar-collapse" aria-controls="navbar-collapse" aria-expanded="false" aria-label="Toggle navigation">
+                    <span class="navbar-toggler-icon"></span>
+                </button>
+
+                <!-- Expanded navigation -->
+                <div id="navbar-collapse" class="navbar-collapse collapse">
+
+                    <ul class="nav navbar-nav ms-md-auto">
+                        <li class="nav-item">
+                            <a href="#" class="nav-link" data-bs-toggle="modal" data-bs-target="#mkdocs_search_modal">
+                                <i class="fa fa-search"></i> 搜索
+                            </a>
+                        </li>
+                            <li class="nav-item">
+                                <a href="https://github.com/Towardsyou/practice/edit/master/docs/table-formats/06-CDC去重顺序与删除.md" class="nav-link">在Towardsyou/practice上编辑
+                                    </a>
+                            </li>
+                    </ul>
+                </div>
+            </div>
+        </div>
+
+        <div class="container">
+            <div class="row">
+                    <div class="col-md-3"><div class="navbar-expand-md bs-sidebar hidden-print affix" role="complementary">
+    <div class="navbar-header">
+        <button type="button" class="navbar-toggler collapsed" data-bs-toggle="collapse" data-bs-target="#toc-collapse" title="目录">
+            <span class="fa fa-angle-down"></span>
+        </button>
+    </div>
+
+    
+    <div id="toc-collapse" class="navbar-collapse collapse card bg-body-tertiary">
+        <ul class="nav flex-column">
+            
+            <li class="nav-item" data-bs-level="1"><a href="#06-cdc-去重顺序与删除" class="nav-link">06 · CDC 去重、顺序与删除</a>
+              <ul class="nav flex-column">
+            <li class="nav-item" data-bs-level="2"><a href="#删除也有版本" class="nav-link">删除也有版本</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#让重放不改变结果" class="nav-link">让重放不改变结果</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#把合并放进表的条件" class="nav-link">把合并放进表的条件</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+              </ul>
+            </li>
+        </ul>
+    </div>
+</div></div>
+                    <div class="col-md-9" role="main">
+
+<h1 id="06-cdc-去重顺序与删除">06 · CDC 去重、顺序与删除<a class="headerlink" href="#06-cdc-去重顺序与删除" title="Permanent link">&para;</a></h1>
+<p><a href="../00-%E5%BA%8F%E7%AB%A0/">全书目录</a> · <a href="../05-%E9%AB%98%E9%A2%91Append%E4%B8%8E%E6%96%87%E4%BB%B6%E5%B8%83%E5%B1%80/">上一章</a> · <a href="../07-%E6%8A%A5%E8%A1%A8%E5%A4%8D%E7%AE%97%E4%B8%8E%E5%8E%86%E5%8F%B2%E4%BF%9D%E7%95%99/">下一章：报表复算、修正与历史保留</a></p>
+<p>场景 B 并不要求下游回放每个中间状态，而是要求「同一 <code>order_id</code> 永远看到目前已处理到的最高有效 <code>revision</code>」。假设 CDC 更新携带完整的新值和稳定的 key，同 key 的 <code>revision</code> 可比较，重放同一版本时内容不变。<strong>表能原子提交，不等于它知道哪个订单状态应该留下。</strong></p>
+<h2 id="删除也有版本">删除也有版本<a class="headerlink" href="#删除也有版本" title="Permanent link">&para;</a></h2>
+<p>从订单 42 尚不存在开始，手推五次投递：</p>
+<table>
+<thead>
+<tr>
+<th>到达记录</th>
+<th>内部保留的胜出状态</th>
+<th>当前订单查询看到什么</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>paid@12</code></td>
+<td><code>paid@12</code></td>
+<td><code>paid@12</code></td>
+</tr>
+<tr>
+<td><code>created@11</code></td>
+<td><code>paid@12</code>，忽略旧版本</td>
+<td><code>paid@12</code></td>
+</tr>
+<tr>
+<td><code>paid@12</code> 重放</td>
+<td><code>paid@12</code>，不改业务状态</td>
+<td><code>paid@12</code></td>
+</tr>
+<tr>
+<td><code>delete@13</code></td>
+<td>删除标记 <code>@13</code></td>
+<td>无此订单</td>
+</tr>
+<tr>
+<td><code>paid@12</code> 再次重放</td>
+<td>删除标记 <code>@13</code>，拒绝旧版本</td>
+<td>无此订单</td>
+</tr>
+</tbody>
+</table>
+<p>删除标记称为 <strong>tombstone</strong>：它不让记录出现在业务查询里，却保留了已见最高版本。若物理删除后只剩「没有这条记录」，最后一次 <code>paid@12</code> 就会和第一次到达时无法区分。除非源端能证明更早的更新不会再出现，tombstone 或等效的顺序信息不能先清掉。保留多久取决于可接受的重放范围（包括恢复备份后的回放），而不是只看平时延迟。</p>
+<p>如果同 key、同 <code>revision</code> 有不同 payload，例子的前提已破坏。先隔离并核对源端，不应靠到达顺序猜哪个对。若输入是部分列更新，单纯保留最高 <code>revision</code> 的那条也可能丢掉早先的字段；这时要定义字段级 merge 语义，不能直接使用本章的全量行基线。</p>
+<h2 id="让重放不改变结果">让重放不改变结果<a class="headerlink" href="#让重放不改变结果" title="Permanent link">&para;</a></h2>
+<p>最容易验证的 Iceberg/Delta 基线是：源端每个 key 有一个负责写入的逻辑 writer；批内先把同 key 归并成可决策的一条；对目标保留 <code>revision</code> 和删除标记。<code>MERGE INTO</code> 对已有 key 只接纳更高版本，对不存在的 key 也记录到达的 delete（即使未曾看到它的旧行）。下游读活跃订单时排除删除标记。把 <code>revision</code>、状态与删除标记随同一行发布，避免先写业务表再往另一张表补序号之间的故障间隙。</p>
+<ul>
+<li><strong>Iceberg 1.9.2 + Spark</strong> 的 <code>MERGE INTO</code> 要求一条目标行至多被一条 source record 更新；不能把整个未折叠的 CDC 批次扔进来，期待引擎自行决定业务顺序。<strong>Delta Lake 3.3.2</strong> 的文档也指出，多个 source 行尝试更新同一 target 行会造成歧义，应预处理输入。<a href="https://iceberg.apache.org/docs/1.9.2/spark-writes/#merge-into">Iceberg：MERGE INTO</a> · <a href="https://github.com/delta-io/delta/blob/v3.3.2/docs/source/delta-update.md#upsert-into-a-table-using-merge">Delta：Upsert into a table using merge</a></li>
+<li><strong>跨批次条件同样必要。</strong> 批内去重只把一个批次变成一 key 一行，无法处理下一批的 <code>created@11</code>。按 key 约束写入归属，是为了避免两个 writer 都把「当前不存在的 key」当作新纪录插入；两次 <code>commit</code> 都成功，或一个操作叫 <code>MERGE</code>，都不等于验证了全表 key 唯一。若还存在独立修正 writer，要明确它的优先级、验证和重试策略。<a href="../02-%E5%B9%B6%E5%8F%91%E5%86%99%E5%85%A5%E4%B8%8E%E5%86%B2%E7%AA%81%E9%AA%8C%E8%AF%81/">第 2 章</a></li>
+<li><strong>也可以在 pipeline 保留最高版本。</strong> 好处是适合在落表前拒绝旧事件；代价是恢复时要核对 pipeline state 与表的提交进度。遇到「表已提交，但进度还没保存」，恢复就会重发旧输入。若 sink 不具备等效的幂等条件，不能因为有 checkpoint 就认为端到端只应用一次。</li>
+</ul>
+<h2 id="把合并放进表的条件">把合并放进表的条件<a class="headerlink" href="#把合并放进表的条件" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>Hudi 1.0.2</strong> 区分 <code>COMMIT_TIME_ORDERING</code> 与 <code>EVENT_TIME_ORDERING</code>。前者按写入顺序选胜者，不适用本例的乱序输入；后者按指定的 ordering field 合并，可用业务 <code>revision</code> 作为该字段。比较时问清相同的列值、delete 以及 compaction 各如何处理，不要把 commit time 当成业务时间，也不要未经验证就依赖硬删除后的重放行为。<a href="https://hudi.apache.org/docs/1.0.2/record_merger/#event_time_ordering">Hudi：Record Mergers</a></li>
+<li><strong>Paimon 1.2</strong> 的 primary-key table 可以指定 <code>sequence.field</code> 为 <code>revision</code>；文档指出相同 sequence 的情况下以输入顺序决定 merge 顺序，因此仍要明确定义同版本冲突。它把 key-based merge 放在表的读取和维护机制里，减少应用重复表达合并规则的需要；具体 merge engine、delete 与历史保留选项，要用本章的五次投递验证，不从「有主键」推断永久防复活。<a href="https://paimon.apache.org/docs/1.2/primary-key-table/sequence-rowkind/#sequence-field">Paimon：Sequence Field</a> · <a href="https://paimon.apache.org/docs/1.2/primary-key-table/merge-engine/overview/">Merge Engine</a></li>
+</ul>
+<p><strong>当前状态与变更流也不是一个输出。</strong> 如果下游还要逐条知道更新和删除，应该单独定义 changelog 的生产及消费边界。以 Iceberg 1.9.2 的 Spark streaming read 为例，它读 append snapshots；默认遇到 overwrite/delete 会失败，可以配置跳过，但「跳过」不是把这些变化发给下游。<a href="https://iceberg.apache.org/docs/1.9.2/spark-structured-streaming/#streaming-reads">Iceberg：Streaming Reads</a></p>
+<p>上线前至少做三次检查：正常回放五条记录，结果与表格逐行一致；模拟 commit 成功但进度未保存，重启后当前状态不变；对已承诺支持的最久回放边界再次测试 <code>delete@13</code> 后重放 <code>paid@12</code>。最后同时检查活跃订单、删除标记和源端进度，不只比较总行数。</p></div>
+            </div>
+        </div>
+
+        <footer class="col-md-12">
+            <hr>
+            <p>用<a href="https://www.mkdocs.org/">MkDocs</a>建立的文档。</p>
+        </footer>
+        <script src="../../js/bootstrap.bundle.min.js"></script>
+        <script>
+            var base_url = "../..",
+                shortcuts = {"help": 191, "next": 78, "previous": 80, "search": 83};
+        </script>
+        <script src="../../js/base.js"></script>
+        <script src="../../assets/mermaid.mjs" type="module"></script>
+        <script src="../../search/main.js"></script>
+
+        <div class="modal" id="mkdocs_search_modal" tabindex="-1" role="dialog" aria-labelledby="searchModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-lg">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h4 class="modal-title" id="searchModalLabel">搜索</h4>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="关闭"></button>
+            </div>
+            <div class="modal-body">
+                <p>从这里您可以搜索这些文档。在下面输入您需要搜索的内容。</p>
+                <form>
+                    <div class="form-group">
+                        <input type="search" class="form-control" placeholder="搜索..." id="mkdocs-search-query" title="在此输入搜索内容">
+                    </div>
+                </form>
+                <div id="mkdocs-search-results" data-no-results-text="没有搜索到结果"></div>
+            </div>
+            <div class="modal-footer">
+            </div>
+        </div>
+    </div>
+</div><div class="modal" id="mkdocs_keyboard_modal" tabindex="-1" role="dialog" aria-labelledby="keyboardModalLabel" aria-hidden="true">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h4 class="modal-title" id="keyboardModalLabel">键盘热键</h4>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="关闭"></button>
+            </div>
+            <div class="modal-body">
+              <table class="table">
+                <thead>
+                  <tr>
+                    <th style="width: 20%;">键</th>
+                    <th>动作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td class="help shortcut"><kbd>?</kbd></td>
+                    <td>打开这个帮助</td>
+                  </tr>
+                  <tr>
+                    <td class="next shortcut"><kbd>n</kbd></td>
+                    <td>下一页面</td>
+                  </tr>
+                  <tr>
+                    <td class="prev shortcut"><kbd>p</kbd></td>
+                    <td>上一页面</td>
+                  </tr>
+                  <tr>
+                    <td class="search shortcut"><kbd>s</kbd></td>
+                    <td>搜索</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="modal-footer">
+            </div>
+        </div>
+    </div>
+</div>
+
+    </body>
+</html>

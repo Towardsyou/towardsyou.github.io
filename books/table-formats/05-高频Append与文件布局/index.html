@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="zh_Hans_CN" data-bs-theme="light">
+    <head>
+        <meta charset="utf-8">
+        <meta http-equiv="X-UA-Compatible" content="IE=edge">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        
+        
+        <link rel="canonical" href="https://towardsyou.github.io/books/table-formats/05-%E9%AB%98%E9%A2%91Append%E4%B8%8E%E6%96%87%E4%BB%B6%E5%B8%83%E5%B1%80/">
+        <link rel="shortcut icon" href="../../img/favicon.ico">
+        <title>05 · 高频 Append 与文件布局 - Towardsyou 的书架</title>
+        <link href="../../css/bootstrap.min.css" rel="stylesheet">
+        <link href="../../css/fontawesome.min.css" rel="stylesheet">
+        <link href="../../css/brands.min.css" rel="stylesheet">
+        <link href="../../css/solid.min.css" rel="stylesheet">
+        <link href="../../css/v4-font-face.min.css" rel="stylesheet">
+        <link href="../../css/base.css" rel="stylesheet"> 
+    </head>
+
+    <body>
+        <div class="navbar fixed-top navbar-expand-lg navbar-dark bg-primary">
+            <div class="container">
+                <a class="navbar-brand" href="../..">Towardsyou 的书架</a>
+                <!-- Expander button -->
+                <button type="button" class="navbar-toggler" data-bs-toggle="collapse" data-bs-target="#navbar-collapse" aria-controls="navbar-collapse" aria-expanded="false" aria-label="Toggle navigation">
+                    <span class="navbar-toggler-icon"></span>
+                </button>
+
+                <!-- Expanded navigation -->
+                <div id="navbar-collapse" class="navbar-collapse collapse">
+
+                    <ul class="nav navbar-nav ms-md-auto">
+                        <li class="nav-item">
+                            <a href="#" class="nav-link" data-bs-toggle="modal" data-bs-target="#mkdocs_search_modal">
+                                <i class="fa fa-search"></i> 搜索
+                            </a>
+                        </li>
+                            <li class="nav-item">
+                                <a href="https://github.com/Towardsyou/practice/edit/master/docs/table-formats/05-高频Append与文件布局.md" class="nav-link">在Towardsyou/practice上编辑
+                                    </a>
+                            </li>
+                    </ul>
+                </div>
+            </div>
+        </div>
+
+        <div class="container">
+            <div class="row">
+                    <div class="col-md-3"><div class="navbar-expand-md bs-sidebar hidden-print affix" role="complementary">
+    <div class="navbar-header">
+        <button type="button" class="navbar-toggler collapsed" data-bs-toggle="collapse" data-bs-target="#toc-collapse" title="目录">
+            <span class="fa fa-angle-down"></span>
+        </button>
+    </div>
+
+    
+    <div id="toc-collapse" class="navbar-collapse collapse card bg-body-tertiary">
+        <ul class="nav flex-column">
+            
+            <li class="nav-item" data-bs-level="1"><a href="#05-高频-append-与文件布局" class="nav-link">05 · 高频 Append 与文件布局</a>
+              <ul class="nav flex-column">
+            <li class="nav-item" data-bs-level="2"><a href="#文件数量由写入如何拆分决定" class="nav-link">文件数量由写入如何拆分决定</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#两个独立的布局选择" class="nav-link">两个独立的布局选择</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#后台维护换取稳定的读取成本" class="nav-link">后台维护换取稳定的读取成本</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#一次只改一个瓶颈" class="nav-link">一次只改一个瓶颈</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+              </ul>
+            </li>
+        </ul>
+    </div>
+</div></div>
+                    <div class="col-md-9" role="main">
+
+<h1 id="05-高频-append-与文件布局">05 · 高频 Append 与文件布局<a class="headerlink" href="#05-高频-append-与文件布局" title="Permanent link">&para;</a></h1>
+<p><a href="../00-%E5%BA%8F%E7%AB%A0/">全书目录</a> · <a href="../04-%E6%9B%B4%E6%96%B0%E4%B8%8E%E5%88%A0%E9%99%A4%E7%9A%84%E7%89%A9%E7%90%86%E4%BB%A3%E4%BB%B7/">上一章</a> · <a href="../06-CDC%E5%8E%BB%E9%87%8D%E9%A1%BA%E5%BA%8F%E4%B8%8E%E5%88%A0%E9%99%A4/">下一章：CDC 去重、顺序与删除</a></p>
+<p>场景 A 每分钟收到约 120 MiB 事件数据（按压缩文件大小估算）。团队希望 95% 的事件从进入 pipeline 到能在新的 lake 查询中读到，耗时不超过两分钟；查询多按 <code>event_ts</code> 取最近一小时。<strong>先保住可见延迟，再用布局与后台维护降低读取成本。</strong> 只把提交间隔拉长，可能用一个指标换掉另外一个目标。</p>
+<h2 id="文件数量由写入如何拆分决定">文件数量由写入如何拆分决定<a class="headerlink" href="#文件数量由写入如何拆分决定" title="Permanent link">&para;</a></h2>
+<p>先用一个简化负载估算：每批数据均匀落入 12 个非空的 <code>task × Iceberg partition</code> 组合，每个组合在这一批只写一个文件；批内没有拆分大文件，也没有空批。在这个模型中：</p>
+<table>
+<thead>
+<tr>
+<th>提交间隔</th>
+<th style="text-align: right;">每批文件的平均大小</th>
+<th style="text-align: right;">一小时发布次数</th>
+<th style="text-align: right;">一小时产生文件数</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1 分钟</td>
+<td style="text-align: right;">10 MiB</td>
+<td style="text-align: right;">60</td>
+<td style="text-align: right;">720</td>
+</tr>
+<tr>
+<td>2 分钟</td>
+<td style="text-align: right;">20 MiB</td>
+<td style="text-align: right;">30</td>
+<td style="text-align: right;">360</td>
+</tr>
+<tr>
+<td>6 分钟</td>
+<td style="text-align: right;">60 MiB</td>
+<td style="text-align: right;">10</td>
+<td style="text-align: right;">120</td>
+</tr>
+</tbody>
+</table>
+<p>六分钟看起来最省文件，但单是等待批次就可能超过两分钟。两分钟也不是给两分钟目标留足余地：等待之后还有调度、写入、commit 和 reader 刷新。这个估算只比较方向；真实 writer 的 task 数、活跃 partition 数和数据倾斜都会变化，不能把平均值当作每个文件的大小。</p>
+<p>在 <strong>Iceberg 1.9.2 + Spark</strong>，一个输出文件不跨 Iceberg partition，也不会大于产生它的 Spark task 所能写出的数据。<code>write.target-file-size-bytes</code> 是滚动生成文件的目标，不会把一个 10 MiB 的任务输出扩成 128 MiB。应先观察单 task 写入量、task 与 partition 的重叠、压缩比例，再决定是否调整写入分布或目标大小。<a href="https://iceberg.apache.org/docs/1.9.2/spark-writes/#controlling-file-sizes">Iceberg 1.9.2：Controlling File Sizes</a></p>
+<h2 id="两个独立的布局选择">两个独立的布局选择<a class="headerlink" href="#两个独立的布局选择" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>Partition 用来排除数据，不用来给每种业务字段开目录。</strong> 大多数查询按时间窗口过滤时，从粗粒度时间 partition 开始更容易维持文件大小；只有确实扫了大量不相干数据，且每个较细 partition 有足够写入量，才试更细的粒度。在同时写多个小时的迟到场景，过细的 spec 还会让活跃 partition 更多。高基数的 <code>event_id</code> 不适合仅因它能标识事件就拿来做 partition。</li>
+<li><strong>文件内的聚集与 partition 是两种工具。</strong> 如果同一天的文件时间范围都很宽，一小时的查询很难按统计跳过文件。可以先测试让同一时间范围的数据在一起，而不是立刻切得更细。排序或重新分发要增加 shuffle 和写入成本；只有查询确实能避开更多文件才值得。对历史分区，改变新写入的 spec 不会自动改变旧布局。<a href="https://iceberg.apache.org/docs/1.9.2/spark-writes/#writing-distribution-modes">Iceberg 1.9.2：Writing Distribution Modes</a> · <a href="../03-%E6%89%AB%E6%8F%8F%E4%B8%8E%E6%BC%94%E8%BF%9B/">Partition evolution</a></li>
+</ul>
+<p>事件发生时间与发布进度也应分开。一个 10:37 发生、11:02 才进入 pipeline 的事件，可以在 11:03 发布；之后重查 10:00–11:00 时应包含它。若产品要求 11:01 的报表就完整，那是上游数据到达和窗口关闭条件的问题，不是 partition 可以提供的保证。</p>
+<h2 id="后台维护换取稳定的读取成本">后台维护换取稳定的读取成本<a class="headerlink" href="#后台维护换取稳定的读取成本" title="Permanent link">&para;</a></h2>
+<p>在满足两分钟目标的前提下，可以先保持一分钟发布，把小文件留给有预算的后台作业。选择已经积累足够数据的 partition 合并，先避开仍频繁改写的热点，允许迟到修正，但不要频繁重写刚做过的区域。对纯 append，<strong>按大小装箱</strong>可以减少文件打开次数；若问题是文件时间范围太宽，仅合并成大文件未必改善筛选。</p>
+<ul>
+<li><strong>Iceberg 1.9.2 + Spark</strong> 的 <code>rewrite_data_files</code> 用于 data file 重写，<code>rewrite_manifests</code> 用于重新组织 metadata。Planner 读取了很多小 manifest，和 executor 打开了很多小 Parquet 文件，不是同一个问题；别用昂贵的数据重写来解决只出在 manifest 的问题。<a href="https://iceberg.apache.org/docs/1.9.2/spark-structured-streaming/#maintenance-for-streaming-tables">Iceberg 1.9.2：Streaming maintenance</a> · <a href="https://iceberg.apache.org/docs/1.9.2/spark-procedures/#rewrite_data_files">Spark Procedures</a></li>
+<li><strong>Delta Lake 3.3.2</strong> 的 <code>OPTIMIZE</code> 支持 bin-packing，也让用户可先缩小维护范围。对照点是<strong>在不改逻辑行集的前提下合并小文件</strong>；不是认为两种格式具有相同的 rewrite、并发校验或日志成本。<a href="https://github.com/delta-io/delta/blob/v3.3.2/docs/source/optimizations-oss.md#compaction-bin-packing">Delta Lake 3.3.2：Compaction</a></li>
+</ul>
+<h2 id="一次只改一个瓶颈">一次只改一个瓶颈<a class="headerlink" href="#一次只改一个瓶颈" title="Permanent link">&para;</a></h2>
+<p>用同一段输入回放对照测试。先记录事件进入到可查询的 P95、每小时提交数、每个活跃 partition 的文件数及大小分布；再用固定的小时窗口比较 planning 时间、打开文件数、读取字节和 P95 查询延迟，最后核对事件 ID 和计数。如果合并速度追不上小文件产生速度，或者 rewrite 冲突开始拉高发布延迟，就要减小维护范围、改变调度或回头调整写入分布。不要用缩短历史保留来遮盖当前 snapshot 的文件布局问题。</p></div>
+            </div>
+        </div>
+
+        <footer class="col-md-12">
+            <hr>
+            <p>用<a href="https://www.mkdocs.org/">MkDocs</a>建立的文档。</p>
+        </footer>
+        <script src="../../js/bootstrap.bundle.min.js"></script>
+        <script>
+            var base_url = "../..",
+                shortcuts = {"help": 191, "next": 78, "previous": 80, "search": 83};
+        </script>
+        <script src="../../js/base.js"></script>
+        <script src="../../assets/mermaid.mjs" type="module"></script>
+        <script src="../../search/main.js"></script>
+
+        <div class="modal" id="mkdocs_search_modal" tabindex="-1" role="dialog" aria-labelledby="searchModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-lg">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h4 class="modal-title" id="searchModalLabel">搜索</h4>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="关闭"></button>
+            </div>
+            <div class="modal-body">
+                <p>从这里您可以搜索这些文档。在下面输入您需要搜索的内容。</p>
+                <form>
+                    <div class="form-group">
+                        <input type="search" class="form-control" placeholder="搜索..." id="mkdocs-search-query" title="在此输入搜索内容">
+                    </div>
+                </form>
+                <div id="mkdocs-search-results" data-no-results-text="没有搜索到结果"></div>
+            </div>
+            <div class="modal-footer">
+            </div>
+        </div>
+    </div>
+</div><div class="modal" id="mkdocs_keyboard_modal" tabindex="-1" role="dialog" aria-labelledby="keyboardModalLabel" aria-hidden="true">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h4 class="modal-title" id="keyboardModalLabel">键盘热键</h4>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="关闭"></button>
+            </div>
+            <div class="modal-body">
+              <table class="table">
+                <thead>
+                  <tr>
+                    <th style="width: 20%;">键</th>
+                    <th>动作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td class="help shortcut"><kbd>?</kbd></td>
+                    <td>打开这个帮助</td>
+                  </tr>
+                  <tr>
+                    <td class="next shortcut"><kbd>n</kbd></td>
+                    <td>下一页面</td>
+                  </tr>
+                  <tr>
+                    <td class="prev shortcut"><kbd>p</kbd></td>
+                    <td>上一页面</td>
+                  </tr>
+                  <tr>
+                    <td class="search shortcut"><kbd>s</kbd></td>
+                    <td>搜索</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="modal-footer">
+            </div>
+        </div>
+    </div>
+</div>
+
+    </body>
+</html>

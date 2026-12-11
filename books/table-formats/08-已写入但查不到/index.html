@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="zh_Hans_CN" data-bs-theme="light">
+    <head>
+        <meta charset="utf-8">
+        <meta http-equiv="X-UA-Compatible" content="IE=edge">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        
+        
+        <link rel="canonical" href="https://towardsyou.github.io/books/table-formats/08-%E5%B7%B2%E5%86%99%E5%85%A5%E4%BD%86%E6%9F%A5%E4%B8%8D%E5%88%B0/">
+        <link rel="shortcut icon" href="../../img/favicon.ico">
+        <title>08 · 已写入但查不到、重跑后重复 - Towardsyou 的书架</title>
+        <link href="../../css/bootstrap.min.css" rel="stylesheet">
+        <link href="../../css/fontawesome.min.css" rel="stylesheet">
+        <link href="../../css/brands.min.css" rel="stylesheet">
+        <link href="../../css/solid.min.css" rel="stylesheet">
+        <link href="../../css/v4-font-face.min.css" rel="stylesheet">
+        <link href="../../css/base.css" rel="stylesheet"> 
+    </head>
+
+    <body>
+        <div class="navbar fixed-top navbar-expand-lg navbar-dark bg-primary">
+            <div class="container">
+                <a class="navbar-brand" href="../..">Towardsyou 的书架</a>
+                <!-- Expander button -->
+                <button type="button" class="navbar-toggler" data-bs-toggle="collapse" data-bs-target="#navbar-collapse" aria-controls="navbar-collapse" aria-expanded="false" aria-label="Toggle navigation">
+                    <span class="navbar-toggler-icon"></span>
+                </button>
+
+                <!-- Expanded navigation -->
+                <div id="navbar-collapse" class="navbar-collapse collapse">
+
+                    <ul class="nav navbar-nav ms-md-auto">
+                        <li class="nav-item">
+                            <a href="#" class="nav-link" data-bs-toggle="modal" data-bs-target="#mkdocs_search_modal">
+                                <i class="fa fa-search"></i> 搜索
+                            </a>
+                        </li>
+                            <li class="nav-item">
+                                <a href="https://github.com/Towardsyou/practice/edit/master/docs/table-formats/08-已写入但查不到.md" class="nav-link">在Towardsyou/practice上编辑
+                                    </a>
+                            </li>
+                    </ul>
+                </div>
+            </div>
+        </div>
+
+        <div class="container">
+            <div class="row">
+                    <div class="col-md-3"><div class="navbar-expand-md bs-sidebar hidden-print affix" role="complementary">
+    <div class="navbar-header">
+        <button type="button" class="navbar-toggler collapsed" data-bs-toggle="collapse" data-bs-target="#toc-collapse" title="目录">
+            <span class="fa fa-angle-down"></span>
+        </button>
+    </div>
+
+    
+    <div id="toc-collapse" class="navbar-collapse collapse card bg-body-tertiary">
+        <ul class="nav flex-column">
+            
+            <li class="nav-item" data-bs-level="1"><a href="#08-已写入但查不到重跑后重复" class="nav-link">08 · 已写入但查不到、重跑后重复</a>
+              <ul class="nav flex-column">
+            <li class="nav-item" data-bs-level="2"><a href="#先拿到三种证据" class="nav-link">先拿到三种证据</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#分支处置" class="nav-link">分支处置</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#同一症状不同读取语义" class="nav-link">同一症状，不同读取语义</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+              </ul>
+            </li>
+        </ul>
+    </div>
+</div></div>
+                    <div class="col-md-9" role="main">
+
+<h1 id="08-已写入但查不到重跑后重复">08 · 已写入但查不到、重跑后重复<a class="headerlink" href="#08-已写入但查不到重跑后重复" title="Permanent link">&para;</a></h1>
+<p><a href="../00-%E5%BA%8F%E7%AB%A0/">全书目录</a> · <a href="../07-%E6%8A%A5%E8%A1%A8%E5%A4%8D%E7%AE%97%E4%B8%8E%E5%8E%86%E5%8F%B2%E4%BF%9D%E7%95%99/">上一章</a> · <a href="../09-%E6%9F%A5%E8%AF%A2%E5%8F%98%E6%85%A2/">下一章：返回行数没变，查询却慢了</a></p>
+<p>11:01，写入任务的日志显示「已写 20 行」。用户查表仍是 100 行；值班人员重跑一次，稍后却看到 140 行。前后两个症状可能来自同一个问题：任务报告的是文件写完，或没收到提交确认；查询所在的表版本又没有核对。<strong>先定位这批输入是否已被目标表应用，再决定是否重放。</strong></p>
+<h2 id="先拿到三种证据">先拿到三种证据<a class="headerlink" href="#先拿到三种证据" title="Permanent link">&para;</a></h2>
+<ol>
+<li><strong>输入身份。</strong> 记下批次 ID 或源端 offset 范围、时间窗口和少量业务 key。CDC 还要记录 <code>revision</code> 和操作类型。没有批次身份，只看两个 commit 各增加 20 行，不能证明是同一批。</li>
+<li><strong>目标状态。</strong> 核对 catalog、表身份、branch 和版本。Iceberg 1.9.2 的 Spark metadata tables 中，<code>snapshots</code> 可查看 snapshot、父节点、操作与摘要；<code>history</code> 可查看哪些 snapshot 何时成为当前版本。摘要里的计数或文件变化是线索，不是源端 offset 证明。把表历史和 writer 记录的批次、文件或样本 key 对上。<a href="https://iceberg.apache.org/docs/1.9.2/spark-queries/#snapshots">Iceberg：Snapshots</a> · <a href="https://iceberg.apache.org/docs/1.9.2/spark-queries/#history">History</a></li>
+<li><strong>实际读取路径。</strong> 记录出错查询所用的表、版本、schema、过滤条件及缓存状态。重新用同一读者身份发起一次点查，比较明确固定在候选版本的读取和应用默认读取。不要先清全局缓存：那会丢掉原查询为何读旧状态的证据。</li>
+</ol>
+<h2 id="分支处置">分支处置<a class="headerlink" href="#分支处置" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>证据</th>
+<th>更可能的情况</th>
+<th>先做什么</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>writer 只上传了文件，确认没有成功提交；目标版本找不到样本</td>
+<td>未发布，文件不属于表</td>
+<td>等原任务不再提交，按同一输入身份安全重跑；不手工把文件塞进表</td>
+</tr>
+<tr>
+<td>提交请求超时；暂时找不到能证明成功或失败的记录</td>
+<td>提交结果未知，仍可能成功</td>
+<td>先暂停这个批次的自动重放，继续用目标状态和输入身份查证；不能证实前不要盲 append</td>
+</tr>
+<tr>
+<td>固定读新版本找得到，应用只读到旧版本或另一个分支</td>
+<td>读取路径、缓存或版本 pin 不一致</td>
+<td>核对应用实际指向，按约定刷新或修正版本；旧查询固定版本本身不一定是错</td>
+</tr>
+<tr>
+<td>在两个已提交版本中找到相同批次身份；同一事件 ID 出现两次</td>
+<td>业务输入重复应用</td>
+<td>暂停重复写入者，隔离重复范围；确认哪些行是重复的，再以有谓词和证据的修正写入恢复</td>
+</tr>
+<tr>
+<td>新版本有更新，状态却由 <code>paid@12</code> 退回 <code>created@11</code>，或删除后复活</td>
+<td>规则按到达顺序、或丢了删除的最高版本</td>
+<td>暂停该 key 范围重放，从可信 CDC 顺序重建；先重跑第 6 章的回放检查</td>
+</tr>
+</tbody>
+</table>
+<p>不要用「少了多少就补多少」修计数，也不要按事件日期直接覆盖整个 partition：日期内还有别的合法输入。修复前保留出问题的 snapshot 与源端证据；修复之后按事件 ID 或 <code>order_id</code> 与 <code>revision</code> 做对账。</p>
+<h2 id="同一症状不同读取语义">同一症状，不同读取语义<a class="headerlink" href="#同一症状不同读取语义" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>Delta Lake 3.3.2</strong> 可用 <code>DESCRIBE HISTORY</code> 追版本和操作。对支持的 DataFrame 写入，还可用 <code>txnAppId</code> 与递增 <code>txnVersion</code> 标识重试；只给同一输入复用同一身份。不同内容误用同一身份或版本顺序错误，可能反而被跳过。这个机制不是对订单 <code>revision</code> 的判断。<a href="https://github.com/delta-io/delta/blob/v3.3.2/docs/source/delta-utility.md#retrieve-delta-table-history">Delta：Table history</a> · <a href="https://github.com/delta-io/delta/blob/v3.3.2/docs/source/delta-batch.md#idempotent-writes">Idempotent writes</a></li>
+<li><strong>Hudi 1.0.2 MoR</strong> 的 snapshot query 会合并已提交的更新 log，read-optimized query 读的是已有的 base files。相同 timeline 上，一个路径能看到 <code>paid@12</code>、另一个暂时不能，并不直接证明 writer 失败；先对照 query type 和最近完成的 compaction。<a href="https://hudi.apache.org/docs/1.0.2/table_types/#merge-on-read-table">Hudi：Merge On Read Table</a></li>
+<li><strong>Fluss 是另一个层次的对照。</strong> 在官方 1.0 文档描述的分层路径中，Fluss 先接收近期流数据，tiering 再写入并提交 lake 表，记录对应的流进度。只读 Iceberg 的 query 看不到还没 tier 到 lake 的部分；有相应集成的 <strong>Union Read</strong> 才能按已提交的 lake 状态与进度补读 Fluss。排查时分别查 Fluss 可见位置、lake commit 和 reader 能力，不要把实时层有行、lake 层暂时没行当成丢数据，也不要将两个计数直接相加，可能重叠。<a href="https://fluss.apache.org/docs/streaming-lakehouse/overview/">Fluss 1.0：Lakestream Overview</a> · <a href="https://fluss.apache.org/docs/streaming-lakehouse/union-read/">Union Read</a></li>
+</ul>
+<p>恢复验收不是看到任务重新变绿。对场景 A，确认同一输入的 20 行恰好应用一次：100 变 120，提交延迟回到目标。对场景 B，核对最高 <code>revision</code>、删除状态及消费进度；让一次受控重放不再改变正确结果。若要跳过仍不确定的批次，先把它标成待处理缺口，不能悄悄把进度推过去。</p></div>
+            </div>
+        </div>
+
+        <footer class="col-md-12">
+            <hr>
+            <p>用<a href="https://www.mkdocs.org/">MkDocs</a>建立的文档。</p>
+        </footer>
+        <script src="../../js/bootstrap.bundle.min.js"></script>
+        <script>
+            var base_url = "../..",
+                shortcuts = {"help": 191, "next": 78, "previous": 80, "search": 83};
+        </script>
+        <script src="../../js/base.js"></script>
+        <script src="../../assets/mermaid.mjs" type="module"></script>
+        <script src="../../search/main.js"></script>
+
+        <div class="modal" id="mkdocs_search_modal" tabindex="-1" role="dialog" aria-labelledby="searchModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-lg">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h4 class="modal-title" id="searchModalLabel">搜索</h4>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="关闭"></button>
+            </div>
+            <div class="modal-body">
+                <p>从这里您可以搜索这些文档。在下面输入您需要搜索的内容。</p>
+                <form>
+                    <div class="form-group">
+                        <input type="search" class="form-control" placeholder="搜索..." id="mkdocs-search-query" title="在此输入搜索内容">
+                    </div>
+                </form>
+                <div id="mkdocs-search-results" data-no-results-text="没有搜索到结果"></div>
+            </div>
+            <div class="modal-footer">
+            </div>
+        </div>
+    </div>
+</div><div class="modal" id="mkdocs_keyboard_modal" tabindex="-1" role="dialog" aria-labelledby="keyboardModalLabel" aria-hidden="true">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h4 class="modal-title" id="keyboardModalLabel">键盘热键</h4>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="关闭"></button>
+            </div>
+            <div class="modal-body">
+              <table class="table">
+                <thead>
+                  <tr>
+                    <th style="width: 20%;">键</th>
+                    <th>动作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td class="help shortcut"><kbd>?</kbd></td>
+                    <td>打开这个帮助</td>
+                  </tr>
+                  <tr>
+                    <td class="next shortcut"><kbd>n</kbd></td>
+                    <td>下一页面</td>
+                  </tr>
+                  <tr>
+                    <td class="prev shortcut"><kbd>p</kbd></td>
+                    <td>上一页面</td>
+                  </tr>
+                  <tr>
+                    <td class="search shortcut"><kbd>s</kbd></td>
+                    <td>搜索</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="modal-footer">
+            </div>
+        </div>
+    </div>
+</div>
+
+    </body>
+</html>

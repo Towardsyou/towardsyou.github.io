@@ -59,6 +59,10 @@
             
             <li class="nav-item" data-bs-level="1"><a href="#第-6-章恢复与扩容" class="nav-link">第 6 章｜恢复与扩容</a>
               <ul class="nav flex-column">
+            <li class="nav-item" data-bs-level="2"><a href="#贯穿例子从-2-回到-4" class="nav-link">贯穿例子：从 2 回到 4</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
             <li class="nav-item" data-bs-level="2"><a href="#61-恢复边界与状态恢复计划" class="nav-link">6.1 恢复边界与状态恢复计划</a>
               <ul class="nav flex-column">
               </ul>
@@ -68,6 +72,10 @@
               </ul>
             </li>
             <li class="nav-item" data-bs-level="2"><a href="#63-恢复成本与引擎对照" class="nav-link">6.3 恢复成本与引擎对照</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#小结" class="nav-link">小结</a>
               <ul class="nav flex-column">
               </ul>
             </li>
@@ -83,38 +91,134 @@
                     <div class="col-md-9" role="main">
 
 <h1 id="第-6-章恢复与扩容">第 6 章｜恢复与扩容<a class="headerlink" href="#第-6-章恢复与扩容" title="Permanent link">&para;</a></h1>
-<p>风控作业按账户统计最近五分钟的支付。队列的同一 partition 里，A、B、C、D 四笔支付属于同一账户、同一统计区间，恢复期间没有记录过期。上一个 completed checkpoint 里，计数是 <strong>2</strong>，包含 A、B。Source 已读过 C，下一条应读 D；但 C 还在网络 buffer 里，没有进入计数，因此被保存为 channel state。作业随后处理了 C、D，却在下一次 checkpoint 完成前崩溃。重启后，怎样从 2 回到 4？</p>
-<ol>
-<li><strong>装载 operator 的 state</strong>：拿回计数 2。A、B 已经体现在这个数字里，不再重算。</li>
-<li><strong>恢复 channel state</strong>：让 checkpoint 保存的 in-flight data（已发出、尚未计入下游 state 的数据）继续送达。C 让计数变成 3；若跳过这一步，source 又从 D 开始，C 就漏了。</li>
-<li><strong>按 source position 重放输入</strong>：该 partition 保存的下一读取位置指向 D。重读 D 后计数变成 4。D 在崩溃前算过，但那次更新没有进入恢复点。</li>
-</ol>
-<p>若既恢复 channel state 里的 C，又把 source position 倒回 C，计数就会变成 5。<strong>恢复依赖的是同一个一致边界，不是让所有 task 按三步串行启动。</strong></p>
-<h2 id="61-恢复边界与状态恢复计划">6.1 恢复边界与状态恢复计划<a class="headerlink" href="#61-恢复边界与状态恢复计划" title="Permanent link">&para;</a></h2>
-<p>恢复计划要把同一个 checkpoint 里的三类信息交给各自的接手者。原地重启与改变 parallelism 都要完成这件事，区别在于逻辑分工是否变化。</p>
+<p>上一章留下了一个一致的恢复点。作业崩溃，或者需要从两路扩成三路时，就要从这个恢复点接着算。本章要回答：<strong>恢复点里的几类信息分别交给谁、按什么顺序用？并行度变了，旧 state 怎样交给新的 task？恢复要付出多少代价？</strong></p>
+<p><strong>本章结论</strong></p>
 <ul>
-<li><strong>Source positions 按输入的逻辑分工接续。</strong> 可重放 source 必须仍能从保存的位置续读。若队列已清除尚未重放的记录，成功装载 state 也不能补齐输入。</li>
-<li><strong>Operator 的 state 先按 operator 身份匹配，再按 state 类型分配。</strong> 新计划需要找到对应的 operator，且能读取旧 state。对于 keyed state，同一个 key 的旧 state 和后续记录必须交给同一个 owner，即负责该 key 的 subtask。</li>
-<li><strong>Channel state 按保存的传输边界恢复。</strong> 这是仍待送达的数据，不是 keyed state。Flink 2.3 的 aligned checkpoint 不保存本轮的 in-flight data；unaligned checkpoint 则将捕获的 buffer 纳入恢复点，operator 先恢复这部分数据，再开始处理上游的新数据。参见 <a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/concepts/stateful-stream-processing/#unaligned-recovery">Flink 的 unaligned recovery</a>。</li>
+<li><strong>恢复是同时用好同一个一致边界里的三类信息，不是让各 task 按步骤串行启动。</strong> 三类信息是 operator state、channel state 和 source position，少用或重复用一类都会算错。（贯穿例子、6.1）</li>
+<li><strong>恢复计划把每类信息交给各自的接手者。</strong> source 位置按输入的逻辑分工接续，keyed state 交给 key 的 owner，channel state 按原传输边界送达。（6.1）</li>
+<li><strong>增加执行资源和改变 state 的分区布局是两件事。</strong> Flink 的 Key Group 让 key 不换组，只换组的 owner。（6.2）</li>
+<li><strong>均分 Key Group 不等于负载均衡。</strong> 一个 hot key 始终只有一个 owner。（6.2）</li>
+<li><strong>恢复有两段成本：读回 state，和追赶积压。</strong> 恢复后的处理速率不高于新输入速率，积压就不会缩小。（6.3）</li>
+</ul>
+<p><strong>前提</strong></p>
+<ul>
+<li>风控作业按账户统计最近五分钟的支付。</li>
+<li>队列同一 partition 里的 A、B、C、D 四笔支付属于同一账户、同一统计区间，恢复期间没有记录过期。</li>
+</ul>
+<h2 id="贯穿例子从-2-回到-4">贯穿例子：从 2 回到 4<a class="headerlink" href="#贯穿例子从-2-回到-4" title="Permanent link">&para;</a></h2>
+<p>上一个 completed checkpoint 里，计数是 <strong>2</strong>，包含 A、B。source 已读过 C，下一条应读 D；但 C 还在网络 buffer 里，没进入计数，因此被保存为 channel state。作业随后处理了 C、D，却在下一次 checkpoint 完成前崩溃。</p>
+<p>重启后，用恢复点里的三类信息从 2 回到 4：</p>
+<table>
+<thead>
+<tr>
+<th>信息</th>
+<th>恢复点里存的是</th>
+<th>恢复时做什么</th>
+<th>计数</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Operator state</td>
+<td>计数 2（含 A、B）</td>
+<td>装载，A、B 不再重算</td>
+<td>2</td>
+</tr>
+<tr>
+<td>Channel state</td>
+<td>在途的 C</td>
+<td>继续送达下游</td>
+<td>3</td>
+</tr>
+<tr>
+<td>Source position</td>
+<td>下一条读 D</td>
+<td>从 D 重读；D 崩溃前算过，但没进入恢复点</td>
+<td>4</td>
+</tr>
+</tbody>
+</table>
+<p><strong>错误示范</strong>：既恢复 channel state 里的 C，又把 source position 倒回 C，计数就会变成 5；跳过 channel state 直接从 D 读，C 又会漏掉。三类信息必须来自同一个一致边界，各用一次。</p>
+<h2 id="61-恢复边界与状态恢复计划">6.1 恢复边界与状态恢复计划<a class="headerlink" href="#61-恢复边界与状态恢复计划" title="Permanent link">&para;</a></h2>
+<p><strong>恢复计划要把同一个 checkpoint 里的三类信息，交给各自的接手者。</strong> 原地重启和改变 parallelism 都要完成这件事，区别只在逻辑分工是否变化。</p>
+<ul>
+<li><strong>Source positions：按输入的逻辑分工接续。</strong></li>
+<li>可重放的 source 必须仍能从保存的位置续读。</li>
+<li>若队列已经清除了尚未重放的记录，state 装载得再成功也补不齐输入。</li>
+<li><strong>Operator state：先按 operator 身份匹配，再按 state 类型分配。</strong></li>
+<li>新计划要能找到对应的 operator，并能读取旧 state。</li>
+<li>对 keyed state，同一个 key 的旧 state 和后续记录必须交给同一个 owner，即负责该 key 的 subtask。</li>
+<li><strong>Channel state：按保存时的传输边界恢复。</strong></li>
+<li>它是仍待送达的数据，不是 keyed state。</li>
+<li>Flink 2.3 的 aligned checkpoint 不保存本轮在途数据；unaligned checkpoint 把捕获的 buffer 纳入恢复点，operator 先恢复这部分数据，再处理上游的新数据（见 <a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/concepts/stateful-stream-processing/#unaligned-recovery">Flink 的 unaligned recovery</a>）。</li>
 </ul>
 <h2 id="62-keyed-state-的重分布">6.2 Keyed State 的重分布<a class="headerlink" href="#62-keyed-state-的重分布" title="Permanent link">&para;</a></h2>
-<p><strong>增加执行资源和改变 state 的分区布局是两件事。</strong> 两路重启可以换机器，但保留原来的两份逻辑分工。改成三路时，如果只改交换规则，旧 state 可能仍留在原 owner，而同一个 key 的新记录已被送往别处。</p>
-<p><a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/concepts/stateful-stream-processing/">Flink 的 Key Group</a>在 key 和 subtask 之间加了一层。Key Group 是 keyed state 重分布的最小单位。改变 parallelism 时，key 不换组，只调整各组的归属。恢复计划按新归属从 snapshot 装载 state，数据交换也按同一套归属规则路由新记录。重分布不要求旧 subtask 还在线，更不等于给每个新 subtask 复制整份 state。</p>
-<p>分到相近数量的 Key Group 不代表负载均衡。一个占据大半流量的账户仍只有一个 owner；增加 subtask 可以分走其他账户，却不会自动拆开这个 hot key。</p>
-<h2 id="63-恢复成本与引擎对照">6.3 恢复成本与引擎对照<a class="headerlink" href="#63-恢复成本与引擎对照" title="Permanent link">&para;</a></h2>
+<p><strong>增加执行资源和改变 state 的分区布局是两件事。</strong></p>
 <ul>
-<li><strong>恢复与追赶</strong>是两段成本。先读回 state，必要时恢复 channel state，再重做未进入 checkpoint 的工作并消化停顿期间积累的新输入。若恢复后的处理速率不高于新输入速率，已有积压不会缩小。</li>
-<li><strong>Flink 2.3</strong> 可以按 Key Group 重分布 keyed state。<strong>Spark Structured Streaming 4.0.2</strong> 的默认 micro-batch 查询也能从 checkpoint 恢复，但不能把增加 executor 当作改变已有 state 分区数。</li>
-<li><strong>RisingWave</strong> 的<a href="https://docs.risingwave.com/get-started/architecture">架构文档</a>描述了 Meta Node 如何从最近一次 checkpoint snapshot 重新创建流计算 actor。这里的重点是系统统一协调恢复；这份文档不是任意更改查询或 state 布局后仍可沿用 snapshot 的保证。</li>
+<li><strong>两路重启</strong>：可以换机器，但保留原来两份逻辑分工。</li>
+<li><strong>改成三路</strong>：如果只改数据交换的规则，旧 state 可能还留在原 owner，同一个 key 的新记录却已送往别处。</li>
 </ul>
+<p><strong><a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/concepts/stateful-stream-processing/">Flink 的 Key Group</a> 在 key 和 subtask 之间加了一层。</strong> Key Group 是 keyed state 重分布的最小单位。</p>
+<ul>
+<li><strong>改变 parallelism 时</strong>：key 不换组，只调整各组归属哪个 subtask。</li>
+<li><strong>两边用同一套归属</strong>：恢复计划按新归属从 snapshot 装载 state，数据交换也按同一套规则路由新记录。</li>
+<li><strong>不需要的条件</strong>：重分布不要求旧 subtask 还在线，也不会给每个新 subtask 复制整份 state。</li>
+</ul>
+<p><strong>分到数量相近的 Key Group，不代表负载均衡。</strong> 一个占据大半流量的账户仍只有一个 owner。增加 subtask 可以分走其他账户，却不会自动拆开这个 hot key（见<a href="../02-%E7%8A%B6%E6%80%81%E5%BD%92%E5%B1%9E%E4%B8%8E%E6%95%B0%E6%8D%AE%E4%BA%A4%E6%8D%A2/">第 2 章</a>）。</p>
+<h2 id="63-恢复成本与引擎对照">6.3 恢复成本与引擎对照<a class="headerlink" href="#63-恢复成本与引擎对照" title="Permanent link">&para;</a></h2>
+<p><strong>恢复有两段成本。</strong></p>
+<ul>
+<li><strong>恢复</strong>：读回 state，必要时恢复 channel state。</li>
+<li><strong>追赶</strong>：重做没进入 checkpoint 的工作，再消化停顿期间积累的新输入。恢复后的处理速率不高于新输入速率时，已有积压不会缩小（见<a href="../04-%E8%83%8C%E5%8E%8B%E4%B8%8E%E6%B5%81%E9%87%8F%E6%8E%A7%E5%88%B6/">第 4 章</a>）。</li>
+</ul>
+<p><strong>各引擎能否在恢复时改变 state 布局，条件不同。</strong></p>
+<table>
+<thead>
+<tr>
+<th>引擎</th>
+<th>从 checkpoint 恢复</th>
+<th>改变 state 分区</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Flink 2.3</td>
+<td>可以</td>
+<td>按 Key Group 重分布 keyed state</td>
+</tr>
+<tr>
+<td>Spark Structured Streaming 4.0.2（默认 micro-batch）</td>
+<td>可以</td>
+<td>增加 executor 不等于改变已有 state 的分区数</td>
+</tr>
+<tr>
+<td>RisingWave</td>
+<td>Meta Node 从最近一次 checkpoint snapshot 重新创建流计算 actor</td>
+<td>文档未承诺任意改变查询或 state 布局后仍可沿用</td>
+</tr>
+</tbody>
+</table>
+<p>RisingWave 的<a href="https://docs.risingwave.com/get-started/architecture">架构文档</a>强调的是由系统统一协调恢复，不是任意变更后仍可沿用 snapshot 的保证。</p>
+<h2 id="小结">小结<a class="headerlink" href="#小结" title="Permanent link">&para;</a></h2>
+<p>回到开头的问题：</p>
+<ul>
+<li><strong>三类信息交给谁、怎样用</strong>：operator state 交给对应 operator 的 owner，channel state 按原传输边界送达，source 从保存的位置续读；三者来自同一个一致边界，各用一次（贯穿例子、6.1）。</li>
+<li><strong>并行度变了怎么办</strong>：不能只改路由。Flink 让 key 固定在 Key Group 里，只把组重新分给新的 subtask，state 和新记录按同一套归属走（6.2）。</li>
+<li><strong>代价是多少</strong>：读回 state 加上追赶积压。追赶能否完成，取决于恢复后的处理速率是否高于新输入速率（6.3）。</li>
+</ul>
+<p>回到例子：计数从装载的 2 开始，送达在途的 C 变成 3，从 D 重读变成 4。重复用 C 会得到 5，漏用 C 会得到 3。</p>
+<p>这些机制恢复的是引擎内部的计算进度，撤不回已经发出去的告警。下一章讨论外部可见结果的恢复边界。</p>
 <h2 id="64-实现细节key-group-分配与恢复限制">6.4 实现细节：Key Group 分配与恢复限制<a class="headerlink" href="#64-实现细节key-group-分配与恢复限制" title="Permanent link">&para;</a></h2>
 <h3 id="641-flink-23-key-group-与-owner">6.4.1 Flink 2.3 Key Group 与 Owner<a class="headerlink" href="#641-flink-23-key-group-与-owner" title="Permanent link">&para;</a></h3>
-<p>在准备恢复计划时，对每个 keyed operator，令 <code>M</code> 为 <strong>max parallelism</strong>（也是 Key Group 总数），<code>P</code> 为本次实际 parallelism，且 <code>1 ≤ P ≤ M</code>。Key Group 和 subtask index 都从 0 开始。Flink 2.3.0 的实际分配分两层，见 <a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/api/java/org/apache/flink/runtime/state/KeyGroupRangeAssignment.html">Key Group 分配 Javadoc</a>与 <a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/api/java/org/apache/flink/util/MathUtils.html">MurmurHash Javadoc</a>：</p>
+<p><strong>符号</strong>：对每个 keyed operator，<code>M</code> 是 <strong>max parallelism</strong>（也是 Key Group 总数），<code>P</code> 是本次实际 parallelism，<code>1 ≤ P ≤ M</code>。Key Group 和 subtask index 都从 0 开始。</p>
+<p><strong>Flink 2.3.0 的实际分配分两层</strong>（见 <a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/api/java/org/apache/flink/runtime/state/KeyGroupRangeAssignment.html">Key Group 分配 Javadoc</a>与 <a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/api/java/org/apache/flink/util/MathUtils.html">MurmurHash Javadoc</a>）：</p>
 <ol>
-<li><strong>Key → Key Group</strong>：先取 <code>key.hashCode()</code>，再用 Flink 的 MurmurHash 对该整数做散列。用 MurmurHash 返回的<strong>非负结果</strong> <code>h</code> 计算 <code>g = h mod M</code>。不是直接取 <code>key.hashCode() mod M</code>，也不是先把输入的 hash code 取绝对值。</li>
-<li><strong>Key Group → Owner</strong>：编号为 <code>g</code> 的组归 <code>floor(g × P / M)</code> 号 subtask。每个 subtask 因而拥有一段连续的 <strong>key-group range</strong>。对 index 为 <code>i</code> 的 subtask，闭区间为 <code>[ceil(i × M / P), ceil((i + 1) × M / P) − 1]</code>。</li>
+<li><strong>Key → Key Group</strong>：先取 <code>key.hashCode()</code>，再用 Flink 的 MurmurHash 对这个整数做散列，用返回的<strong>非负结果</strong> <code>h</code> 计算 <code>g = h mod M</code>。</li>
+<li>不是直接取 <code>key.hashCode() mod M</code>，也不是先对 hash code 取绝对值。</li>
+<li><strong>Key Group → Owner</strong>：编号为 <code>g</code> 的组归 <code>floor(g × P / M)</code> 号 subtask。</li>
+<li>每个 subtask 因而拥有一段连续的 <strong>key-group range</strong>。index 为 <code>i</code> 的 subtask，闭区间为 <code>[ceil(i × M / P), ceil((i + 1) × M / P) − 1]</code>。</li>
 </ol>
-<p>固定 <code>M = 6</code>，同一个 operator 从两路变为三路：</p>
+<p><strong>例子</strong>：固定 <code>M = 6</code>，同一个 operator 从两路变成三路。</p>
 <table>
 <thead>
 <tr>
@@ -139,15 +243,34 @@
 </tr>
 </tbody>
 </table>
-<p>组 <code>2</code> 原来归 <code>floor(2 × 2 / 6) = 0</code>，现在归 <code>floor(2 × 3 / 6) = 1</code>。新 subtask 1 的 range <code>[2, 3]</code> 与旧 subtask 0 的 range 交于组 <code>2</code>，与旧 subtask 1 的 range 交于组 <code>3</code>。计划据此为它分配这两组的 snapshot state；后续属于这两组的记录也路由给它。这个交集描述的是逻辑归属，不代表底层存储恰好按单组读文件。参见 <a href="https://flink.apache.org/2017/07/04/a-deep-dive-into-rescalable-state-in-apache-flink/">Flink 的 rescalable state 设计说明</a>。</p>
-<p><strong>稳定的是 key 到组的映射，不是组的 owner。</strong> 这要求 key 提取语义、<code>hashCode()</code> 行为、分组算法和 <code>M</code> 保持稳定；恢复还要求能正确匹配 operator 和读取旧 state。改变 <code>P</code> 只改第二层，改变 <code>M</code> 却会改变取模基数，可能让同一个 key 换组。因此应提前为未来的 <code>P</code> 预留 <code>M</code>，不能把任意修改 <code>M</code> 当作可直接沿用旧 keyed state 的 rescale。</p>
+<ul>
+<li>组 <code>2</code> 原来归 <code>floor(2 × 2 / 6) = 0</code>，现在归 <code>floor(2 × 3 / 6) = 1</code>。</li>
+<li>新 subtask 1 的 range <code>[2, 3]</code>，与旧 subtask 0 交于组 <code>2</code>，与旧 subtask 1 交于组 <code>3</code>。恢复计划据此为它分配这两组的 snapshot state，之后属于这两组的记录也路由给它。</li>
+<li>这个交集描述的是逻辑归属，不代表底层存储恰好按单组读文件（见 <a href="https://flink.apache.org/2017/07/04/a-deep-dive-into-rescalable-state-in-apache-flink/">Flink 的 rescalable state 设计说明</a>）。</li>
+</ul>
+<p><strong>稳定的是 key 到组的映射，不是组的 owner。</strong></p>
+<ul>
+<li><strong>前提</strong>：key 提取语义、<code>hashCode()</code> 行为、分组算法和 <code>M</code> 保持稳定；恢复还要能正确匹配 operator 和读取旧 state。</li>
+<li><strong>改 <code>P</code></strong>：只改第二层，旧 keyed state 可以沿用。</li>
+<li><strong>改 <code>M</code></strong>：改变了取模基数，同一个 key 可能换组。所以要提前为将来的 <code>P</code> 预留 <code>M</code>，不能把任意修改 <code>M</code> 当作可直接沿用旧 keyed state 的 rescale。</li>
+</ul>
 <h3 id="642-flink-23-reactive-mode-的恢复开销">6.4.2 Flink 2.3 Reactive Mode 的恢复开销<a class="headerlink" href="#642-flink-23-reactive-mode-的恢复开销" title="Permanent link">&para;</a></h3>
-<p><a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/deployment/elastic_scaling/#reactive-mode">Reactive Mode</a> 在 rescale 时重启作业；对已有可用 completed checkpoint 的作业，它从最近一次 completed checkpoint 恢复，不为本次 rescale 另做 savepoint。省掉的是创建 savepoint 的开销，不是恢复停顿：state 仍要读回，checkpoint 之后已处理但未保存的输入仍要重做。重做量要看最近一次<strong>实际完成</strong>的 checkpoint 与重启前进度的差距，不能只看配置的 checkpoint interval。</p>
+<p><strong><a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/deployment/elastic_scaling/#reactive-mode">Reactive Mode</a> 在 rescale 时重启作业</strong>，从最近一次 completed checkpoint 恢复（前提是已有可用的 completed checkpoint），不为本次 rescale 另做 savepoint。</p>
+<ul>
+<li><strong>省掉的</strong>：创建 savepoint 的开销。</li>
+<li><strong>省不掉的</strong>：恢复停顿。state 仍要读回，checkpoint 之后已处理但未保存的输入仍要重做。</li>
+<li><strong>重做量</strong>：看最近一次<strong>实际完成</strong>的 checkpoint 与重启前进度的差距，不能只看配置的 checkpoint interval。</li>
+</ul>
 <h3 id="643-spark-structured-streaming-402-的查询兼容性">6.4.3 Spark Structured Streaming 4.0.2 的查询兼容性<a class="headerlink" href="#643-spark-structured-streaming-402-的查询兼容性" title="Permanent link">&para;</a></h3>
-<p>对默认 micro-batch 的按账户聚合，沿用同一 checkpoint 时不能改用于 state 分区的 <code>spark.sql.shuffle.partitions</code>；旧 state store 是按原来的分区规则保存的。增加 executor 可以改变既有 partition 的执行位置，但不会改写 state 布局。把 aggregation key 从账户改为商户也不是一次普通重启：原查询的聚合 state 不能作为新查询的 state 直接接用。参见 Spark 的 <a href="https://spark.apache.org/docs/4.0.2/streaming/apis-on-dataframes-and-datasets.html#recovery-semantics-after-changes-in-a-streaming-query">stateful query 变更限制</a>和 <a href="https://spark.apache.org/docs/4.0.2/streaming/additional-information.html#miscellaneous-notes">shuffle partition 说明</a>。</p>
+<p><strong>对默认 micro-batch 的按账户聚合，state 布局由原查询和原分区规则决定</strong>（见 Spark 的 <a href="https://spark.apache.org/docs/4.0.2/streaming/apis-on-dataframes-and-datasets.html#recovery-semantics-after-changes-in-a-streaming-query">stateful query 变更限制</a>和 <a href="https://spark.apache.org/docs/4.0.2/streaming/additional-information.html#miscellaneous-notes">shuffle partition 说明</a>）。</p>
+<ul>
+<li><strong>不能改分区数</strong>：沿用同一 checkpoint 时，不能修改用于 state 分区的 <code>spark.sql.shuffle.partitions</code>，旧 state store 是按原分区规则保存的。</li>
+<li><strong>可以换执行位置</strong>：增加 executor 可以改变已有 partition 在哪里执行，但不会改写 state 布局。</li>
+<li><strong>不能换聚合 key</strong>：把 aggregation key 从账户改为商户，不是一次普通重启；原查询的聚合 state 不能直接给新查询用。</li>
+</ul>
 <h3 id="644-kafka-streams-的-changelog-恢复">6.4.4 Kafka Streams 的 Changelog 恢复<a class="headerlink" href="#644-kafka-streams-的-changelog-恢复" title="Permanent link">&para;</a></h3>
-<p><a href="https://kafka.apache.org/40/streams/architecture/">Kafka Streams</a> 对启用 changelog 的 state store 使用 Kafka topic 记录 state 更新。Task 在新实例上没有可复用的本地 state 时，可以重放 changelog 来重建 state store，再继续处理业务输入。这里重放的是 state 更新，不是为重建同一份 state 而重算所有历史支付。</p>
-<p>以上机制恢复的是引擎内部的计算进度，不能撤回已经通知出去的告警。外部可见结果的恢复边界留到下一章。</p>
+<p><strong><a href="https://kafka.apache.org/40/streams/architecture/">Kafka Streams</a> 对启用 changelog 的 state store，用 Kafka topic 记录 state 的更新。</strong> task 在新实例上没有可复用的本地 state 时，可以重放 changelog 重建 state store，再继续处理业务输入。</p>
+<p>这里重放的是 state 的更新，不是为了重建同一份 state 而重算全部历史支付。</p>
 <p><a href="../00-%E5%BA%8F%E7%AB%A0/#全书总览">全书总览</a> · <a href="../05-%E4%B8%80%E8%87%B4%E5%BF%AB%E7%85%A7%E4%B8%8E%E6%8B%A5%E5%A0%B5/">上一章：一致快照与拥堵</a> · <a href="../07-%E5%A4%96%E9%83%A8%E5%8F%AF%E8%A7%81%E7%BB%93%E6%9E%9C/">下一章：外部可见结果</a></p></div>
             </div>
         </div>

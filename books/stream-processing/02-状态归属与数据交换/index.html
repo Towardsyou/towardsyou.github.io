@@ -59,6 +59,10 @@
             
             <li class="nav-item" data-bs-level="1"><a href="#第-2-章状态归属与数据交换" class="nav-link">第 2 章｜状态归属与数据交换</a>
               <ul class="nav flex-column">
+            <li class="nav-item" data-bs-level="2"><a href="#贯穿例子两路各数各的" class="nav-link">贯穿例子：两路各数各的</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
             <li class="nav-item" data-bs-level="2"><a href="#21-partitionsubtask-与-state-ownership" class="nav-link">2.1 Partition、Subtask 与 State Ownership</a>
               <ul class="nav flex-column">
               </ul>
@@ -67,11 +71,19 @@
               <ul class="nav flex-column">
               </ul>
             </li>
-            <li class="nav-item" data-bs-level="2"><a href="#23-partial-aggregation-与-hot-key" class="nav-link">2.3 Partial Aggregation 与 Hot Key</a>
+            <li class="nav-item" data-bs-level="2"><a href="#23-partial-aggregation" class="nav-link">2.3 Partial Aggregation</a>
               <ul class="nav flex-column">
               </ul>
             </li>
-            <li class="nav-item" data-bs-level="2"><a href="#24-实现细节路由与-state-的对应关系" class="nav-link">2.4 实现细节：路由与 State 的对应关系</a>
+            <li class="nav-item" data-bs-level="2"><a href="#24-hot-key" class="nav-link">2.4 Hot Key</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#小结" class="nav-link">小结</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#25-实现细节路由与-state-的对应关系" class="nav-link">2.5 实现细节：路由与 State 的对应关系</a>
               <ul class="nav flex-column">
               </ul>
             </li>
@@ -83,7 +95,22 @@
                     <div class="col-md-9" role="main">
 
 <h1 id="第-2-章状态归属与数据交换">第 2 章｜状态归属与数据交换<a class="headerlink" href="#第-2-章状态归属与数据交换" title="Permanent link">&para;</a></h1>
-<p>风控有一条规则：同一账户在 10:00 到 10:05 这五分钟内，累计支付到三笔就触发告警。支付流按订单号分到两路，每路独立计数。先假设没有重复或迟到，三笔都在该时段内发生和到达。</p>
+<p>第 1 章假设一台机器就能算完。支付量一大，计算要分给多个并行实例，每个实例只看到一部分数据。有些规则只有把相关记录放在一起才能判断。本章要回答：<strong>哪些记录必须汇到一起？由谁维护它们的 state？为了汇齐要付出什么代价，什么时候可以少搬一点？</strong></p>
+<p><strong>本章结论</strong></p>
+<ul>
+<li><strong>要汇齐的是同一判断单位（key）的输入，不是整个数据流。</strong> 告警按账户判断，就只需让同一账户的记录到达同一实例。（贯穿例子）</li>
+<li><strong>数据怎么分、由谁执行、谁负责更新 state，是三个不同的问题。</strong> 分别对应 partition、subtask 和 state ownership。（2.1）</li>
+<li><strong>只有下游所需的分布与现有分布不兼容时，才需要 shuffle。</strong> 判断依据是下游所用的 key 和分区规则，而不是上游有没有分区。（2.2）</li>
+<li><strong>Partial aggregation 能少传数据，但有两个前提。</strong> 中间结果要足以还原业务判断，局部汇总的等待也不能拖过时效。（2.3）</li>
+<li><strong>Hot key 不会因为加并行度而自动拆开。</strong> 同一个 key 的更新仍由一个实例承担。（2.4）</li>
+</ul>
+<p><strong>前提</strong></p>
+<ul>
+<li>支付流按订单号分成左右两路，每路由一个实例独立处理。</li>
+<li>没有重复或迟到；下面三笔支付都在 10:00 到 10:05 之间发生和到达。</li>
+</ul>
+<h2 id="贯穿例子两路各数各的">贯穿例子：两路各数各的<a class="headerlink" href="#贯穿例子两路各数各的" title="Permanent link">&para;</a></h2>
+<p>风控规则：同一账户在 10:00 到 10:05 这五分钟内累计支付三笔，就触发告警。账户 A 的三笔支付被分到了两路：</p>
 <table>
 <thead>
 <tr>
@@ -114,41 +141,99 @@
 </tr>
 </tbody>
 </table>
-<p>两路都数对了自己的订单，却都没达到三笔。如果只汇总它们发出的告警，下游什么也收不到。把三笔都交给风控任务甲，甲就能依次得到 1、2、3，在处理第三笔时命中规则。别的账户不必也交给甲：<strong>规则按账户判断，必须汇齐的是同一账户的输入，不是整个支付流。</strong></p>
-<p>这三笔若用于看板，要求就不同了。假设它们都属于华东区的同一个五分钟窗口，且看板只要求在本轮刷新时给出笔数，左路的 2 和右路的 1 可以直接合成 3。这个总数本身却没有记下第三笔是什么时候到的。</p>
+<p><strong>两路都数对了，却都没达到三笔。</strong> 如果下游只汇总两路发出的告警，什么也收不到。把三笔都交给风控任务甲，甲就能依次得到 1、2、3，在处理第三笔时命中规则。其他账户不必也交给甲。</p>
+<p><strong>同样三笔用于看板，要求就不同。</strong> 假设它们属于华东区同一个五分钟窗口，看板只要求本轮刷新时给出笔数，左路的 2 和右路的 1 可以直接合成 3。但这个总数没有记下第三笔是何时到达的，告警规则用不了它。</p>
+<p>下图是告警的做法：先按账户重新分发，再由负责 A 的实例维护 A 的计数。</p>
+<div class="mermaid">flowchart LR
+  L["左路&lt;br/&gt;按订单号分区"] -- "A: 10:01, 10:03" --&gt; X{"按账户&lt;br/&gt;重新分发"}
+  R["右路&lt;br/&gt;按订单号分区"] -- "A: 10:02" --&gt; X
+  X -- "账户 A 的全部记录" --&gt; S["任务甲&lt;br/&gt;A 的计数 1 → 2 → 3"]
+  X -- "其他账户" --&gt; T["其他任务"]</div>
 <h2 id="21-partitionsubtask-与-state-ownership">2.1 Partition、Subtask 与 State Ownership<a class="headerlink" href="#21-partitionsubtask-与-state-ownership" title="Permanent link">&para;</a></h2>
-<p>并行计算要分别说明数据怎么分、由谁执行、由谁更新 state：</p>
+<p><strong>并行计算要分别回答三个问题：数据怎么分、由谁执行、由谁更新 state。</strong></p>
 <ul>
-<li><strong>Partition</strong> 是按某种规则分出的一份数据，也是这一阶段的路由单位。Source 的 partition 由输入系统定义，不必与下游计算的 partition 一一对应。</li>
-<li><strong>Subtask</strong> 是并行 operator 的一个执行实例，这里用来描述 Flink 一类常驻执行的模型。Subtask 不是机器；一台机器可以运行多个 subtask。</li>
-<li><strong>State ownership</strong> 是某个阶段对 state 更新责任的分配。在按 key 分区的计算中，同一个 key 的输入由负责这个 key 的执行实例处理，不需要多个实例争写同一份 state。一个实例可以负责多个 key，但不同 key 的 state 仍然分开。</li>
+<li><strong>Partition</strong>：按某种规则分出的一份数据，也是这一阶段的路由单位。Source 的 partition 由输入系统定义，不必与下游计算的 partition 一一对应。</li>
+<li><strong>Subtask</strong>：并行 operator 的一个执行实例，这里用来描述 Flink 一类常驻执行的模型。Subtask 不是机器，一台机器可以运行多个 subtask。</li>
+<li><strong>State ownership</strong>：某个阶段对 state 更新责任的分配。按 key 分区时，同一个 key 的输入由负责它的实例处理，不需要多个实例争写同一份 state。</li>
+<li>一个实例可以负责多个 key，但不同 key 的 state 仍然分开。</li>
 </ul>
-<p>Ownership 不等于永久绑定某台机器，也不等于 state 只能放在本地内存。重新分配后，owner 可以变；不变的约束是同一个 key 的新记录和旧 state 仍要交给同一个实例。怎样从恢复点接管 state，留到<a href="../06-%E6%81%A2%E5%A4%8D%E4%B8%8E%E6%89%A9%E5%AE%B9/">第 6 章</a>。</p>
+<p><strong>Ownership 的约束是「同一个 key 的新记录和旧 state 交给同一个实例」，而不是绑定某台机器。</strong> 重新分配后 owner 可以换，state 也不必只放在本地内存。怎样从恢复点接管 state，见<a href="../06-%E6%81%A2%E5%A4%8D%E4%B8%8E%E6%89%A9%E5%AE%B9/">第 6 章</a>。</p>
 <h2 id="22-按-key-分区与-shuffle">2.2 按 Key 分区与 Shuffle<a class="headerlink" href="#22-按-key-分区与-shuffle" title="Permanent link">&para;</a></h2>
-<p><strong>按 key 分区先选计算所需的 key，再决定记录的去向。</strong> 各上游实例采用一致的分区规则，通常先对 key 做 hash，再把结果映射到下游 partition。同一个 key 从不同输入到达，也会被送往负责它的下游实例。不同 key 可以落入同一个 partition；路由规则不负责把它们合成一份 state，也不会把不同输入按 event time 排成一个全局顺序。</p>
-<p><strong>Shuffle</strong> 是为了满足下游分布要求而重新分发数据。记录可能跨机器传输，并产生额外的缓冲和排队；如果上游已经具有兼容的分布，就不必再搬一次。判断依据是下游所用的 key 和分区规则，而不是上游是否已经有 partition。</p>
+<p><strong>按 key 分区：先选计算所需的 key，再决定记录去向。</strong> 各上游实例使用一致的分区规则，通常先对 key 做 hash，再映射到下游 partition。同一个 key 无论从哪路输入到达，都会被送往负责它的下游实例。</p>
 <ul>
-<li><strong>风险告警</strong>需要汇齐同一账户的贡献。上游按订单号分区，不能直接拿来更新按账户维护的计数。</li>
-<li><strong>区域看板</strong>需要汇齐同一区域、同一五分钟窗口的贡献。按账户分好并不能保证这一点。</li>
-<li><strong>订单与商户维表的 partitioned hash join</strong> 要求两边相同商户 key 的记录到达对应的 partition。已有兼容分布的一侧可以保持不动。若计划随后改按区域聚合，分布要求也随之改变。<a href="https://docs.risingwave.com/performance/troubleshoot-e2e-latency">RisingWave 的延迟文档</a>用这类 hash join 和不同 key 上的聚合说明了为何可能连续发生多次 shuffle。</li>
+<li><strong>不同 key 可以落进同一个 partition</strong>：路由规则不会把它们合成一份 state。</li>
+<li><strong>不提供全局顺序</strong>：路由不会把不同输入按 event time 排成一个全局顺序。</li>
 </ul>
-<h2 id="23-partial-aggregation-与-hot-key">2.3 Partial Aggregation 与 Hot Key<a class="headerlink" href="#23-partial-aggregation-与-hot-key" title="Permanent link">&para;</a></h2>
-<p><strong>Partial aggregation</strong> 在上游先算可合并的中间结果，再按最终分组汇总。它省的是需要跨边界传输的明细，以及最终实例需要合并的更新次数，不是省掉最终分组。<code>COUNT</code> 可以合并各路计数；平均值需要保留总和与笔数，不能直接平均各路的平均值。<a href="https://storm.apache.org/releases/current/Trident-API-Overview.html">Storm Trident</a> 的 <code>CombinerAggregator</code> 就允许在传输前完成这类局部计算。</p>
-<p>能合并不等于能等待。缓冲后再发局部计数会推迟阈值判断；如果规则还需要判断支付的先后，单独的局部计数也没有保留所需信息。能否先做 partial aggregation，取决于中间结果是否足以还原业务判断，以及汇总频率能否满足时效要求。</p>
-<p><strong>Hot key</strong> 是负载集中在少数 key 上，而不是整个 partition 的 key 太多。只要一个 key 的更新必须由一个实例处理，它的所有记录就仍由同一个实例承担。增加并行度可以分走其他 key，但不会自动拆开这个 key。把同一个 key 再切成多个子组，只有在中间 state 可合并、且最终合并仍满足时效要求时才有用。</p>
-<p>平均负载会掩盖这种倾斜。先比较各 partition 的输入速率和积压，再检查最忙的 partition 是否由少数 key 主导。若输入量接近但处理时间悬殊，仅凭积压不能断定是 hot key。</p>
-<h2 id="24-实现细节路由与-state-的对应关系">2.4 实现细节：路由与 State 的对应关系<a class="headerlink" href="#24-实现细节路由与-state-的对应关系" title="Permanent link">&para;</a></h2>
-<h3 id="241-flink-23-的-keyby-与-keyed-state">2.4.1 Flink 2.3 的 <code>keyBy</code> 与 Keyed State<a class="headerlink" href="#241-flink-23-的-keyby-与-keyed-state" title="Permanent link">&para;</a></h3>
-<p><code>keyBy</code> 指定下游 keyed stream 按哪个 key 分区；<a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/concepts/stateful-stream-processing/#keyed-state">keyed state</a> 随这个分布组织。在章首的风控流中，两个 source subtask 仍各读原来的订单 partition；按账户执行 <code>keyBy</code> 后，左路两笔和右路一笔都进入负责 A 的同一个下游 subtask。处理 A 的记录时，operator 访问的是当前 key A 对应的 state，不会读到同一 subtask 持有的其他账户计数。</p>
-<p>Flink 用 <strong>Key Group</strong> 把一批 key 的 state 组织为可重新分配的单位。一个 keyed operator subtask 可以负责多个 Key Group。Key Group 的编号和扩容时的分配留到<a href="../06-%E6%81%A2%E5%A4%8D%E4%B8%8E%E6%89%A9%E5%AE%B9/">第 6 章</a>。</p>
-<h3 id="242-spark-structured-streaming-402-的-physical-state-partition">2.4.2 Spark Structured Streaming 4.0.2 的 Physical State Partition<a class="headerlink" href="#242-spark-structured-streaming-402-的-physical-state-partition" title="Permanent link">&para;</a></h3>
-<p>在默认的 micro-batch 模式下，新建的有状态聚合要求按<a href="https://spark.apache.org/docs/4.0.2/streaming/ss-migration-guide.html">完整的 grouping keys 做 hash partitioning</a>。如果聚合按账户和窗口分组，跨批承接 state 的是对应的 physical partition，而不是上批运行该 task 的 executor。</p>
-<p><a href="https://spark.apache.org/docs/4.0.2/streaming/apis-on-dataframes-and-datasets.html#state-store-and-task-locality">State store 的 task locality</a>是一项调度偏好：下批仍调度到原 executor 时可以复用已加载的 state；换到另一 executor 时可以从 checkpoint 加载相应 state。更换 executor 与更改 physical state partition 数是两回事。<a href="https://spark.apache.org/docs/4.0.2/streaming/additional-information.html#miscellaneous-notes">Spark 的配置限制</a>指出，有状态查询不能用同一 checkpoint 改 <code>spark.sql.shuffle.partitions</code> 后继续跑。这不是因为 executor 必须不变，而是因为恢复依赖原有的 state 分区布局。</p>
-<h3 id="243-risingwave-的-fragment-与-vnode">2.4.3 RisingWave 的 Fragment 与 Vnode<a class="headerlink" href="#243-risingwave-的-fragment-与-vnode" title="Permanent link">&para;</a></h3>
-<p><a href="https://docs.risingwave.com/get-started/architecture">RisingWave 的架构文档</a>把采用相同数据分布的执行节点划在同一个 <strong>fragment</strong> 中，以减少 shuffle。对 hash 分区的流，记录会被分配到 <strong>vnode</strong>，即 virtual node；Compute Node 负责分配给自己的一组 vnode。SQL 表达的是聚合或 join 的语义，执行计划仍须保证相应的分布。Fragment 描述的是计划中哪些执行节点共享分布，vnode 则是 hash 分布下的数据划分单位。</p>
-<h3 id="244-kafka-streams-40-的-repartition-topic-与-changelog">2.4.4 Kafka Streams 4.0 的 Repartition Topic 与 Changelog<a class="headerlink" href="#244-kafka-streams-40-的-repartition-topic-与-changelog" title="Permanent link">&para;</a></h3>
-<p><a href="https://kafka.apache.org/40/streams/architecture/">Kafka Streams</a>在应用进程内运行 stream task。Task 对应一组输入 partition，可以维护本地 state store。若把章首的支付流从按订单号改成按账户聚合，<a href="https://kafka.apache.org/40/streams/developer-guide/dsl-api/">需要 repartition 时</a>，记录以账户为 key 写入内部 <strong>repartition topic</strong>，下游 task 从对应 partition 读取；A 的三笔支付因此能到达同一 task。</p>
-<p><strong>Repartition topic 搬的是下游还要计算的记录。Changelog topic 保存的是 state store 的更新。</strong> 对启用了 changelog 的 store，接管 task 的进程可以重放对应的 changelog 来恢复本地 state。两种 topic 都由 Kafka 承载，但一个为下一阶段重排输入，另一个为恢复重建 state。</p>
+<p><strong>Shuffle 是为了满足下游的分布要求而重新分发数据。</strong> 记录可能跨机器传输，带来额外的缓冲和排队。若上游已经具有兼容的分布，就不必再搬一次。</p>
+<p>三个场景的分布要求各不相同：</p>
+<ul>
+<li><strong>风险告警</strong>：要汇齐同一账户的记录。上游按订单号分区，不能直接用来更新按账户维护的计数。</li>
+<li><strong>区域看板</strong>：要汇齐同一区域、同一五分钟窗口的记录。按账户分好，并不能保证这一点。</li>
+<li><strong>订单与商户维表的 partitioned hash join</strong>：两边相同商户 key 的记录要到达对应的 partition，已有兼容分布的一侧可以不动。若随后改按区域聚合，分布要求又会改变。<a href="https://docs.risingwave.com/performance/troubleshoot-e2e-latency">RisingWave 的延迟文档</a>用这类 hash join 加不同 key 上的聚合，说明为什么可能连续发生多次 shuffle。</li>
+</ul>
+<h2 id="23-partial-aggregation">2.3 Partial Aggregation<a class="headerlink" href="#23-partial-aggregation" title="Permanent link">&para;</a></h2>
+<p><strong>Partial aggregation 在上游先算可合并的中间结果，再按最终分组汇总。</strong> 它省的是跨边界传输的明细，以及最终实例要合并的更新次数，省不掉最终分组本身。</p>
+<ul>
+<li><strong>可以合并的</strong>：<code>COUNT</code> 可以把各路计数相加。</li>
+<li><strong>要换中间结果的</strong>：平均值要保留总和与笔数，不能直接平均各路的平均值。</li>
+<li><strong>对照</strong>：<a href="https://storm.apache.org/releases/current/Trident-API-Overview.html">Storm Trident</a> 的 <code>CombinerAggregator</code> 允许在传输前完成这类局部计算。</li>
+</ul>
+<p><strong>能合并不等于能等。</strong></p>
+<ul>
+<li><strong>时效</strong>：缓冲之后再发局部计数，会推迟阈值判断。</li>
+<li><strong>信息</strong>：如果规则还要判断支付的先后，单独的局部计数没有保留这些信息。</li>
+</ul>
+<p>所以能否先做 partial aggregation，要同时看两点：中间结果是否足以还原业务判断，汇总频率是否满足时效要求。</p>
+<h2 id="24-hot-key">2.4 Hot Key<a class="headerlink" href="#24-hot-key" title="Permanent link">&para;</a></h2>
+<p><strong>Hot key 指负载集中在少数 key 上，而不是某个 partition 里 key 太多。</strong> 只要一个 key 的更新必须由一个实例处理，这个 key 的所有记录就仍由同一个实例承担。</p>
+<ul>
+<li><strong>加并行度</strong>：可以分走其他 key，但不会自动拆开这个 key。</li>
+<li><strong>把一个 key 切成多个子组</strong>：只有中间 state 可合并、最终合并仍满足时效时才有用，前提和 2.3 相同。</li>
+</ul>
+<p><strong>平均负载会掩盖倾斜。</strong></p>
+<ol>
+<li>先比较各 partition 的输入速率和积压。</li>
+<li>再检查最忙的 partition 是否由少数 key 主导。</li>
+<li>若各 partition 输入量接近、处理时间却悬殊，仅凭积压不能断定是 hot key。</li>
+</ol>
+<h2 id="小结">小结<a class="headerlink" href="#小结" title="Permanent link">&para;</a></h2>
+<p>回到开头的问题：</p>
+<ul>
+<li><strong>哪些记录必须汇到一起</strong>：由业务判断的单位决定。告警按账户，必须汇齐同一账户的记录；看板按区域和窗口，汇齐的是另一组（贯穿例子、2.2）。</li>
+<li><strong>由谁维护 state</strong>：按 key 分配 ownership，同一个 key 的新记录和旧 state 总交给同一个实例；实例可以换，约束不变（2.1）。</li>
+<li><strong>汇齐的代价</strong>：分布不兼容时要 shuffle，带来跨机器传输和排队（2.2）。少数 key 太热时，加并行度也拆不开（2.4）。</li>
+<li><strong>什么时候可以少搬</strong>：中间结果可合并、且等待不误时效时，先做 partial aggregation（2.3）。</li>
+</ul>
+<p>回到例子：左右两路各自数到 2 和 1，按账户重新分发后，任务甲依次得到 1、2、3 并命中规则。看板可以直接把 2 和 1 相加，告警却不能，因为它还需要知道第三笔何时到达。</p>
+<p>本章假设记录按时到达。下一章放开这个假设：窗口已经过了，晚到的记录还能不能改变结果？</p>
+<h2 id="25-实现细节路由与-state-的对应关系">2.5 实现细节：路由与 State 的对应关系<a class="headerlink" href="#25-实现细节路由与-state-的对应关系" title="Permanent link">&para;</a></h2>
+<h3 id="251-flink-23-的-keyby-与-keyed-state">2.5.1 Flink 2.3 的 <code>keyBy</code> 与 Keyed State<a class="headerlink" href="#251-flink-23-的-keyby-与-keyed-state" title="Permanent link">&para;</a></h3>
+<p><strong><code>keyBy</code> 指定下游 keyed stream 按哪个 key 分区，<a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/concepts/stateful-stream-processing/#keyed-state">keyed state</a> 随这个分布组织。</strong></p>
+<ul>
+<li><strong>在章首的例子里</strong>：两个 source subtask 仍各读原来的订单 partition；按账户 <code>keyBy</code> 后，左路两笔和右路一笔都进入负责 A 的同一个下游 subtask。</li>
+<li><strong>访问隔离</strong>：处理 A 的记录时，operator 访问的是当前 key A 的 state，读不到同一 subtask 持有的其他账户计数。</li>
+<li><strong>Key Group</strong>：Flink 把一批 key 的 state 组织成可重新分配的单位。一个 keyed operator subtask 可以负责多个 Key Group。编号和扩容时的分配见<a href="../06-%E6%81%A2%E5%A4%8D%E4%B8%8E%E6%89%A9%E5%AE%B9/">第 6 章</a>。</li>
+</ul>
+<h3 id="252-spark-structured-streaming-402-的-physical-state-partition">2.5.2 Spark Structured Streaming 4.0.2 的 Physical State Partition<a class="headerlink" href="#252-spark-structured-streaming-402-的-physical-state-partition" title="Permanent link">&para;</a></h3>
+<p><strong>跨批承接 state 的是 physical partition，不是上一批运行该 task 的 executor。</strong> 在默认的 micro-batch 模式下，新建的有状态聚合要求按<a href="https://spark.apache.org/docs/4.0.2/streaming/ss-migration-guide.html">完整的 grouping keys 做 hash partitioning</a>。聚合按账户和窗口分组时，state 跟着对应的 physical partition 走。</p>
+<ul>
+<li><strong>Executor 可以换</strong>：<a href="https://spark.apache.org/docs/4.0.2/streaming/apis-on-dataframes-and-datasets.html#state-store-and-task-locality">State store 的 task locality</a> 只是调度偏好。下一批仍在原 executor 上运行时，可以复用已加载的 state；换到另一个 executor，就从 checkpoint 加载相应的 state。</li>
+<li><strong>分区数不能随便改</strong>：<a href="https://spark.apache.org/docs/4.0.2/streaming/additional-information.html#miscellaneous-notes">Spark 的配置限制</a>指出，有状态查询不能沿用同一个 checkpoint、改了 <code>spark.sql.shuffle.partitions</code> 再继续跑。原因是恢复依赖原有的 state 分区布局，而不是 executor 必须不变。</li>
+</ul>
+<h3 id="253-risingwave-的-fragment-与-vnode">2.5.3 RisingWave 的 Fragment 与 Vnode<a class="headerlink" href="#253-risingwave-的-fragment-与-vnode" title="Permanent link">&para;</a></h3>
+<p><strong>Fragment 描述计划中哪些执行节点共享同一种分布，vnode 是 hash 分布下的数据划分单位。</strong></p>
+<ul>
+<li><strong>Fragment</strong>：<a href="https://docs.risingwave.com/get-started/architecture">RisingWave 的架构文档</a>把数据分布相同的执行节点划进同一个 fragment，以减少 shuffle。</li>
+<li><strong>Vnode</strong>：即 virtual node。对 hash 分区的流，记录会被分配到 vnode，每个 Compute Node 负责分配给自己的一组 vnode。</li>
+<li><strong>SQL 不免除分布要求</strong>：SQL 表达的是聚合或 join 的语义，执行计划仍要保证相应的分布。</li>
+</ul>
+<h3 id="254-kafka-streams-40-的-repartition-topic-与-changelog">2.5.4 Kafka Streams 4.0 的 Repartition Topic 与 Changelog<a class="headerlink" href="#254-kafka-streams-40-的-repartition-topic-与-changelog" title="Permanent link">&para;</a></h3>
+<p><strong>Repartition topic 搬的是下游还要计算的记录，changelog topic 保存的是 state store 的更新。</strong> 两者都由 Kafka 承载，但一个为下一阶段重排输入，另一个为恢复时重建 state。</p>
+<ul>
+<li><strong>运行方式</strong>：<a href="https://kafka.apache.org/40/streams/architecture/">Kafka Streams</a> 在应用进程内运行 stream task。一个 task 对应一组输入 partition，可以维护本地 state store。</li>
+<li><strong>Repartition</strong>：把章首的支付流从按订单号改成按账户聚合时，若<a href="https://kafka.apache.org/40/streams/developer-guide/dsl-api/">需要 repartition</a>，记录会以账户为 key 写入内部 repartition topic，下游 task 再从对应 partition 读取，A 的三笔支付因此到达同一个 task。</li>
+<li><strong>Changelog</strong>：启用了 changelog 的 store，接管 task 的进程可以重放对应的 changelog 来恢复本地 state。</li>
+</ul>
 <p><a href="../00-%E5%BA%8F%E7%AB%A0/#全书总览">全书总览</a> · <a href="../01-%E6%8C%81%E7%BB%AD%E8%AE%A1%E7%AE%97/">上一章：持续计算</a> · <a href="../03-%E7%BB%93%E6%9E%9C%E6%97%B6%E6%9C%BA/">下一章：结果时机</a></p></div>
             </div>
         </div>

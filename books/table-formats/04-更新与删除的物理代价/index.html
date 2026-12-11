@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="zh_Hans_CN" data-bs-theme="light">
+    <head>
+        <meta charset="utf-8">
+        <meta http-equiv="X-UA-Compatible" content="IE=edge">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        
+        
+        <link rel="canonical" href="https://towardsyou.github.io/books/table-formats/04-%E6%9B%B4%E6%96%B0%E4%B8%8E%E5%88%A0%E9%99%A4%E7%9A%84%E7%89%A9%E7%90%86%E4%BB%A3%E4%BB%B7/">
+        <link rel="shortcut icon" href="../../img/favicon.ico">
+        <title>04 · 更新与删除的物理代价 - Towardsyou 的书架</title>
+        <link href="../../css/bootstrap.min.css" rel="stylesheet">
+        <link href="../../css/fontawesome.min.css" rel="stylesheet">
+        <link href="../../css/brands.min.css" rel="stylesheet">
+        <link href="../../css/solid.min.css" rel="stylesheet">
+        <link href="../../css/v4-font-face.min.css" rel="stylesheet">
+        <link href="../../css/base.css" rel="stylesheet"> 
+    </head>
+
+    <body>
+        <div class="navbar fixed-top navbar-expand-lg navbar-dark bg-primary">
+            <div class="container">
+                <a class="navbar-brand" href="../..">Towardsyou 的书架</a>
+                <!-- Expander button -->
+                <button type="button" class="navbar-toggler" data-bs-toggle="collapse" data-bs-target="#navbar-collapse" aria-controls="navbar-collapse" aria-expanded="false" aria-label="Toggle navigation">
+                    <span class="navbar-toggler-icon"></span>
+                </button>
+
+                <!-- Expanded navigation -->
+                <div id="navbar-collapse" class="navbar-collapse collapse">
+
+                    <ul class="nav navbar-nav ms-md-auto">
+                        <li class="nav-item">
+                            <a href="#" class="nav-link" data-bs-toggle="modal" data-bs-target="#mkdocs_search_modal">
+                                <i class="fa fa-search"></i> 搜索
+                            </a>
+                        </li>
+                            <li class="nav-item">
+                                <a href="https://github.com/Towardsyou/practice/edit/master/docs/table-formats/04-更新与删除的物理代价.md" class="nav-link">在Towardsyou/practice上编辑
+                                    </a>
+                            </li>
+                    </ul>
+                </div>
+            </div>
+        </div>
+
+        <div class="container">
+            <div class="row">
+                    <div class="col-md-3"><div class="navbar-expand-md bs-sidebar hidden-print affix" role="complementary">
+    <div class="navbar-header">
+        <button type="button" class="navbar-toggler collapsed" data-bs-toggle="collapse" data-bs-target="#toc-collapse" title="目录">
+            <span class="fa fa-angle-down"></span>
+        </button>
+    </div>
+
+    
+    <div id="toc-collapse" class="navbar-collapse collapse card bg-body-tertiary">
+        <ul class="nav flex-column">
+            
+            <li class="nav-item" data-bs-level="1"><a href="#04-更新与删除的物理代价" class="nav-link">04 · 更新与删除的物理代价</a>
+              <ul class="nav flex-column">
+            <li class="nav-item" data-bs-level="2"><a href="#三种办法同一个可见结果" class="nav-link">三种办法，同一个可见结果</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#iceberg-v2删除范围由-metadata-限定" class="nav-link">Iceberg v2：删除范围由 metadata 限定</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#三种不同的延迟合并" class="nav-link">三种不同的延迟合并</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+              </ul>
+            </li>
+        </ul>
+    </div>
+</div></div>
+                    <div class="col-md-9" role="main">
+
+<h1 id="04-更新与删除的物理代价">04 · 更新与删除的物理代价<a class="headerlink" href="#04-更新与删除的物理代价" title="Permanent link">&para;</a></h1>
+<p><a href="../00-%E5%BA%8F%E7%AB%A0/">全书目录</a> · <a href="../03-%E6%89%AB%E6%8F%8F%E4%B8%8E%E6%BC%94%E8%BF%9B/">上一章</a> · <a href="../05-%E9%AB%98%E9%A2%91Append%E4%B8%8E%E6%96%87%E4%BB%B6%E5%B8%83%E5%B1%80/">下一章：高频 Append 与文件布局</a></p>
+<p>文件 <code>F0</code> 有 1,000 行，要把订单 42 从 <code>created@11</code> 改成 <code>paid@12</code>。先假设 key 唯一、writer 已确定正确的更新值，也已经定位到旧行。无论怎样存，新 snapshot 都应该只看到一条 <code>paid@12</code>，旧 snapshot 仍能读到原来的 <code>created@11</code>，前提是它继续保留。<strong>选择更新方式不是选择不同的业务结果，而是决定谁来为同一结果付出 I/O。</strong></p>
+<h2 id="三种办法同一个可见结果">三种办法，同一个可见结果<a class="headerlink" href="#三种办法同一个可见结果" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>物理方式</th>
+<th>新 snapshot 读什么</th>
+<th>代价转移到哪里</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>重写文件</td>
+<td>替换后的 <code>F1</code>，1,000 行里有一条是新值</td>
+<td>写入时读旧数据、写出替换文件；查询不必为这笔变化额外过滤旧行</td>
+</tr>
+<tr>
+<td>旧行掩码 + 新值</td>
+<td><code>F0</code>、一份指出被删除行的 metadata，以及包含新值的数据文件</td>
+<td>本次可少重写；部分规划和读成本留给 reader，后续可能还要合并</td>
+</tr>
+<tr>
+<td>Base file + 变化 log</td>
+<td>旧 base file 加更新记录；按 key 与顺序规则合并</td>
+<td>写入可以先追加变化；reader 或后台 compaction 承担合并</td>
+</tr>
+</tbody>
+</table>
+<p>第一种常称 <strong>Copy-on-Write（CoW）</strong>。第二、三种都把部分工作留到读取，常放在 <strong>Merge-on-Read（MoR）</strong> 下讨论，但旧行掩码和按 key 合并日志不是同一协议。如果一个批次改动散布在许多大文件中，重写的代价容易放大；若同一段数据会被频繁查询，持续积累 delete 或 log 也可能把代价成倍转嫁给 reader。不能只拿一次 write 的耗时判断哪种更便宜。</p>
+<h2 id="iceberg-v2删除范围由-metadata-限定">Iceberg v2：删除范围由 metadata 限定<a class="headerlink" href="#iceberg-v2删除范围由-metadata-限定" title="Permanent link">&para;</a></h2>
+<p>Iceberg v2 可以把新行和 delete files 一起提交。<strong>Position delete</strong> 标识 data file 的路径和其中的行位置；它需要定位那一行。<strong>Equality delete</strong> 用一组列的值标记旧行，例如 <code>order_id=42</code>；它不需要知道行位置，但其适用范围受 partition spec、partition 值和 sequence number 约束，不能理解为全表永久禁用这个 key。</p>
+<ul>
+<li>假设 <code>F0</code> 的 data sequence number 为 8，<code>F2</code> 与针对 <code>order_id=42</code> 的 equality delete 都来自 sequence number 为 9 的同一次提交，且 partition 条件满足。Equality delete 只应用到 data sequence number <strong>严格小于</strong> 9 的文件，于是旧的 42 被过滤，同次写入的新 42 仍可见。</li>
+<li>Position delete 指向具体路径和位置，也受适用的 sequence 和 partition 限制；其 sequence 判断允许等于 delete 的 data sequence number。非 partitioned spec 的 equality delete 是适用范围的特例，不应把它套到普通 partitioned delete 上。</li>
+<li>上述 sequence 是 Iceberg 判定 data/delete 文件关系的顺序，不是订单 CDC 的 <code>revision</code>。把 <code>paid@12</code> 和 <code>created@11</code> 写倒了，文件层知道哪份 delete 应套在哪些文件上，却不知道哪个订单状态应该胜出。</li>
+</ul>
+<p>相关规范：<a href="https://iceberg.apache.org/spec/#version-2-row-level-deletes">v2 Row-level Deletes</a> · <a href="https://iceberg.apache.org/spec/#scan-planning">Scan Planning 的 delete 匹配规则</a>。Iceberg 1.9.2 的 Spark 写入配置分别为 <code>DELETE</code>、<code>UPDATE</code> 和 <code>MERGE INTO</code> 定义 CoW/MoR 模式；上面的 equality delete 是协议例子，<strong>不意味着某引擎的 <code>MERGE INTO</code> 会写这种 delete</strong>。<a href="https://iceberg.apache.org/docs/1.9.2/configuration/#write-properties">Iceberg 1.9.2：Write properties</a></p>
+<h2 id="三种不同的延迟合并">三种不同的延迟合并<a class="headerlink" href="#三种不同的延迟合并" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>Delta Lake</strong> 的 deletion vector 记录某个文件中应跳过的行位置。它与 Iceberg v2 的 position delete 可作机制对照，但编码和绑定方式不同，也不是 equality delete。Delta Lake 3.3.2 协议要求表的 reader version 为 3、writer version 为 7，且双方 feature 列表都有 <code>deletionVectors</code>；写新 vector 还有表属性要求。能读旧数据文件不等于能正确读带 vector 的表。<a href="https://github.com/delta-io/delta/blob/v3.3.2/PROTOCOL.md#deletion-vectors">Delta Lake 3.3.2：Deletion Vectors</a></li>
+<li><strong>Hudi</strong> 的 MoR 把 base file 与 log 组织到 file group 对应的 file slice。Snapshot query 合并二者；read-optimized query 读的是已有的 base files，可能较旧。比较延迟前，必须先确定双方是否要求看到同样新的更新。<a href="https://hudi.apache.org/docs/1.0.2/table_types/#merge-on-read-table">Hudi 1.0.2：Merge On Read Table</a></li>
+<li><strong>Paimon</strong> 的 primary-key table 提供另一种组织方式：bucket 内有按 key 排序的 <strong>sorted runs</strong>，不同 run 可以有相同 key。Reader 合并这些 run 以恢复逻辑行。对照 Hudi 的 file group 和 Iceberg 的 delete 匹配，这个例子说明「需要合并」不代表三者按相同单位定位旧值。<a href="https://paimon.apache.org/docs/1.2/primary-key-table/overview/#sorted-runs">Paimon 1.2：Sorted Runs</a></li>
+</ul>
+<p>选型时至少量三项：一次更新重写了多少持续存储的数据、同一查询为获取正确结果多读了多少、后台合并积压能否在目标时段消化。纯删除是没有新值文件的特例；「新 snapshot 里查不到」仍不等于对象存储里的旧字节已销毁。历史保留和清理由<a href="../07-%E6%8A%A5%E8%A1%A8%E5%A4%8D%E7%AE%97%E4%B8%8E%E5%8E%86%E5%8F%B2%E4%BF%9D%E7%95%99/">第 7 章</a>与<a href="../10-%E5%8E%86%E5%8F%B2%E8%AF%BB%E4%B8%8D%E5%88%B0%E4%B8%8E%E6%96%87%E4%BB%B6%E7%BC%BA%E5%A4%B1/">第 10 章</a>处理。</p></div>
+            </div>
+        </div>
+
+        <footer class="col-md-12">
+            <hr>
+            <p>用<a href="https://www.mkdocs.org/">MkDocs</a>建立的文档。</p>
+        </footer>
+        <script src="../../js/bootstrap.bundle.min.js"></script>
+        <script>
+            var base_url = "../..",
+                shortcuts = {"help": 191, "next": 78, "previous": 80, "search": 83};
+        </script>
+        <script src="../../js/base.js"></script>
+        <script src="../../assets/mermaid.mjs" type="module"></script>
+        <script src="../../search/main.js"></script>
+
+        <div class="modal" id="mkdocs_search_modal" tabindex="-1" role="dialog" aria-labelledby="searchModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-lg">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h4 class="modal-title" id="searchModalLabel">搜索</h4>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="关闭"></button>
+            </div>
+            <div class="modal-body">
+                <p>从这里您可以搜索这些文档。在下面输入您需要搜索的内容。</p>
+                <form>
+                    <div class="form-group">
+                        <input type="search" class="form-control" placeholder="搜索..." id="mkdocs-search-query" title="在此输入搜索内容">
+                    </div>
+                </form>
+                <div id="mkdocs-search-results" data-no-results-text="没有搜索到结果"></div>
+            </div>
+            <div class="modal-footer">
+            </div>
+        </div>
+    </div>
+</div><div class="modal" id="mkdocs_keyboard_modal" tabindex="-1" role="dialog" aria-labelledby="keyboardModalLabel" aria-hidden="true">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h4 class="modal-title" id="keyboardModalLabel">键盘热键</h4>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="关闭"></button>
+            </div>
+            <div class="modal-body">
+              <table class="table">
+                <thead>
+                  <tr>
+                    <th style="width: 20%;">键</th>
+                    <th>动作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td class="help shortcut"><kbd>?</kbd></td>
+                    <td>打开这个帮助</td>
+                  </tr>
+                  <tr>
+                    <td class="next shortcut"><kbd>n</kbd></td>
+                    <td>下一页面</td>
+                  </tr>
+                  <tr>
+                    <td class="prev shortcut"><kbd>p</kbd></td>
+                    <td>上一页面</td>
+                  </tr>
+                  <tr>
+                    <td class="search shortcut"><kbd>s</kbd></td>
+                    <td>搜索</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="modal-footer">
+            </div>
+        </div>
+    </div>
+</div>
+
+    </body>
+</html>

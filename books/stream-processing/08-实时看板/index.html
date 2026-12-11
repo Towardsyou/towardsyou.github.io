@@ -59,19 +59,35 @@
             
             <li class="nav-item" data-bs-level="1"><a href="#第-8-章看板新鲜度与窗口修正" class="nav-link">第 8 章｜看板新鲜度与窗口修正</a>
               <ul class="nav flex-column">
-            <li class="nav-item" data-bs-level="2"><a href="#81-显示延迟的时间轴" class="nav-link">8.1 显示延迟的时间轴</a>
+            <li class="nav-item" data-bs-level="2"><a href="#贯穿例子一笔晚到的支付" class="nav-link">贯穿例子：一笔晚到的支付</a>
               <ul class="nav flex-column">
               </ul>
             </li>
-            <li class="nav-item" data-bs-level="2"><a href="#82-接收规则与-stable-window-key" class="nav-link">8.2 接收规则与 Stable Window Key</a>
+            <li class="nav-item" data-bs-level="2"><a href="#81-显示延迟的分段" class="nav-link">8.1 显示延迟的分段</a>
               <ul class="nav flex-column">
               </ul>
             </li>
-            <li class="nav-item" data-bs-level="2"><a href="#83-结果交付的成本" class="nav-link">8.3 结果交付的成本</a>
+            <li class="nav-item" data-bs-level="2"><a href="#82-接收规则何时修正何时封定" class="nav-link">8.2 接收规则：何时修正、何时封定</a>
               <ul class="nav flex-column">
               </ul>
             </li>
-            <li class="nav-item" data-bs-level="2"><a href="#84-新鲜度与写入验收" class="nav-link">8.4 新鲜度与写入验收</a>
+            <li class="nav-item" data-bs-level="2"><a href="#83-stable-window-key-与-upsert" class="nav-link">8.3 Stable Window Key 与 upsert</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#84-交付方式与成本" class="nav-link">8.4 交付方式与成本</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#85-引擎对照执行节奏与出数语义" class="nav-link">8.5 引擎对照：执行节奏与出数语义</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#86-新鲜度与写入验收" class="nav-link">8.6 新鲜度与写入验收</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#小结" class="nav-link">小结</a>
               <ul class="nav flex-column">
               </ul>
             </li>
@@ -83,36 +99,193 @@
                     <div class="col-md-9" role="main">
 
 <h1 id="第-8-章看板新鲜度与窗口修正">第 8 章｜看板新鲜度与窗口修正<a class="headerlink" href="#第-8-章看板新鲜度与窗口修正" title="Permanent link">&para;</a></h1>
-<p>10:05，华东区看板首次显示 <strong>42</strong> 笔支付，统计的是 Event Time 落在 [10:00, 10:05) 的记录。10:07:10，引擎读到一笔 10:02 发生、尚未计入的支付。看板每 30 秒查询一次：是在 10:07:30 显示 <strong>43</strong>，还是等到 10:08:00 的下一次刷新？两种做法都可能算对，区别在于运营何时看到修正。</p>
+<p>运营看板按区域显示每五分钟的支付笔数。数字要尽快出现，晚到的支付还得算进去：10:05 显示的 <strong>42</strong>，可能在两分钟后变成 <strong>43</strong>。本章要回答：<strong>首个数字多快能看到？晚到的支付多久之内还能修正，修正后多快显示？这些选择的代价落在哪里，又怎样验收？</strong></p>
+<p><strong>本章结论</strong></p>
 <ul>
-<li><strong>首次可见</strong>：页面第一次显示该 window 的值。本例在 10:05 看到 42，但它是暂估值。</li>
-<li><strong>迟到修正</strong>：仍被接纳的晚到记录更新同一行，42 + 1 = 43，而不是新增一行让页面求和。</li>
-<li><strong>封定</strong>：按线上规则停止修正。若约定按 window 保留期限接收、Watermark 到 10:08 才封定，则这笔在进度越界前已接纳的支付会留在最终的 43 里。Watermark 是 Event Time 的进度信号，不是墙钟闹钟；封定也不保证所有支付都已到齐。</li>
-<li><strong>可接受延迟</strong>：先指定起点、终点和统计口径。这里把「窗末后 30 秒内看到暂估值」和「被接纳的晚到支付从引擎读到页面显示，p95 不超过 60 秒」定为示例业务目标，不是引擎跑分。</li>
+<li><strong>延迟要分段量。</strong> 从 Event Time 到页面显示的总耗时混入了源端延迟；进入引擎之后，还要分出「结果可查」和「刷新等待」两段。（8.1）</li>
+<li><strong>先定接收规则，再定发布时机。</strong> 提前发布、停止接收和清理 state 可以发生在不同时刻；只展示封定值，就要放弃窗末的暂估值。（8.2）</li>
+<li><strong>修正是更新同一行，不是追加一行。</strong> 用 stable window key 做 upsert：重试不能多加一次，旧版本也不能覆盖新版本。（8.3）</li>
+<li><strong>三种交付方式把成本放在不同地方。</strong> 逐次推送压 sink，合并更新可能错过页面刷新，物化视图把开销移到引擎的提交与查询服务上。（8.4、8.5）</li>
+<li><strong>验收时分开测首次可见和修正可见。</strong> 超时未显示的样本要单列，不能只用成功样本的 p95 宣布通过。（8.6）</li>
 </ul>
-<h2 id="81-显示延迟的时间轴">8.1 显示延迟的时间轴<a class="headerlink" href="#81-显示延迟的时间轴" title="Permanent link">&para;</a></h2>
-<p>沿同一笔支付记录四个时刻：<strong>10:02:00 发生 → 10:07:10 被 source 读入 → 10:07:12 结果可查 → 10:07:30 页面显示</strong>。假设时钟可比，查询和渲染耗时忽略不计。</p>
+<p><strong>术语与前提</strong></p>
 <ul>
-<li><strong>Event Time 到显示</strong>是 5 分 30 秒，包含进入引擎前的 5 分 10 秒。仅看这一段总耗时，不能断定作业处理慢。</li>
-<li><strong>进入引擎到显示</strong>是 20 秒：2 秒到结果可查，另有 18 秒是<strong>刷新等待</strong>。结果可查指读端已经能取到新值，不是 operator 刚算完。</li>
-<li>若合并发布让 43 到 <strong>10:07:40</strong> 才可查，10:07:30 仍看到 42，10:08:00 才看到 43。进入引擎到显示变为 50 秒，其中刷新等待为 20 秒。只晚发布 28 秒，却整整晚了一轮显示。</li>
+<li><strong>首次可见</strong>：页面第一次显示某个 window 的值。本例 10:05 显示的 42 是暂估值。</li>
+<li><strong>迟到修正</strong>：仍被接纳的晚到记录更新同一行，42 + 1 = 43。</li>
+<li><strong>封定</strong>：按线上规则停止修正。Watermark 是 Event Time 的进度信号，不是墙钟闹钟（见<a href="../03-%E7%BB%93%E6%9E%9C%E6%97%B6%E6%9C%BA/">第 3 章</a>）；封定也不保证所有支付都已到齐。</li>
+<li><strong>窗口</strong>：统计 Event Time 落在 <code>[10:00, 10:05)</code> 的支付；本例约定按 window 保留期限接收，Watermark 到 10:08 封定。</li>
+<li><strong>页面刷新</strong>：看板每 30 秒查询一次，查询和渲染耗时忽略不计，各环节时钟可比。</li>
+<li><strong>示例业务目标</strong>（不是引擎跑分）：</li>
+<li>窗末后 30 秒内看到暂估值；</li>
+<li>被接纳的晚到支付，从引擎读入到页面显示，p95 不超过 60 秒。</li>
 </ul>
-<h2 id="82-接收规则与-stable-window-key">8.2 接收规则与 Stable Window Key<a class="headerlink" href="#82-接收规则与-stable-window-key" title="Permanent link">&para;</a></h2>
-<p>先定哪些迟到记录参与计算，再选何时发结果。沿用<a href="../03-%E7%BB%93%E6%9E%9C%E6%97%B6%E6%9C%BA/">第 3 章</a>的区分：提前发布、停止接收和清理 state 不必同时发生。要明确是按记录时间戳过滤，还是按所属 window 的保留期限判断；超过接收边界的记录可归档用于对账，不再偷偷改线上封定值。只展示封定值也可以，但要接受首个数字更晚，不能同时承诺窗末就有暂估值。</p>
-<p>用 <strong>stable window key</strong>（稳定的结果键）定位同一行：区域、window start 和 window end。固定分窗的时区与边界；重试和迟到修正都用同一个键。发布累计值时，sink 应做 upsert，即同键存在就更新，否则插入。相同版本重试不能多加一次，乱序交付时也不能让旧版 42 覆盖新版 43。结果键并不负责去重输入支付；外部提交和重放的边界见<a href="../07-%E5%A4%96%E9%83%A8%E5%8F%AF%E8%A7%81%E7%BB%93%E6%9E%9C/">第 7 章</a>。</p>
-<h2 id="83-结果交付的成本">8.3 结果交付的成本<a class="headerlink" href="#83-结果交付的成本" title="Permanent link">&para;</a></h2>
+<h2 id="贯穿例子一笔晚到的支付">贯穿例子：一笔晚到的支付<a class="headerlink" href="#贯穿例子一笔晚到的支付" title="Permanent link">&para;</a></h2>
+<p>华东区 <code>[10:00, 10:05)</code> 窗口有一笔 10:02 发生的支付晚到。下表按处理时刻排列，最后一列指向讨论该问题的小节。</p>
+<table>
+<thead>
+<tr>
+<th>处理时刻</th>
+<th>发生了什么</th>
+<th>页面显示</th>
+<th>暴露的问题</th>
+<th>见</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>10:05</td>
+<td>窗口首次出数</td>
+<td>42（暂估）</td>
+<td>首个数字算不算对？</td>
+<td>8.2</td>
+</tr>
+<tr>
+<td>10:07:10</td>
+<td>source 读到 10:02 发生的支付；窗口仍在接收</td>
+<td>42</td>
+<td>这笔还算不算？更新哪一行？</td>
+<td>8.2、8.3</td>
+</tr>
+<tr>
+<td>10:07:12</td>
+<td>43 在读端可查</td>
+<td>42</td>
+<td>已经可查，为什么还没显示？</td>
+<td>8.1</td>
+</tr>
+<tr>
+<td>10:07:30</td>
+<td>页面刷新</td>
+<td>43</td>
+<td>换一种发布方式，这一刻还看得到吗？</td>
+<td>8.1、8.4</td>
+</tr>
+<tr>
+<td>10:08</td>
+<td>Watermark 到 10:08，窗口封定</td>
+<td>43（最终）</td>
+<td>封定之后再来的支付怎么办？</td>
+<td>8.2</td>
+</tr>
+</tbody>
+</table>
+<p>下图沿同一笔支付标出四个时刻，读图时关注每一段由谁负责。只有中间两段发生在引擎与看板之内。</p>
+<div class="mermaid">flowchart LR
+  A["10:02:00&lt;br/&gt;支付发生"] -- "5 分 10 秒&lt;br/&gt;引擎外" --&gt; B["10:07:10&lt;br/&gt;source 读入"]
+  B -- "2 秒&lt;br/&gt;计算与发布" --&gt; C["10:07:12&lt;br/&gt;结果可查"]
+  C -- "18 秒&lt;br/&gt;刷新等待" --&gt; D["10:07:30&lt;br/&gt;页面显示"]</div>
+<h2 id="81-显示延迟的分段">8.1 显示延迟的分段<a class="headerlink" href="#81-显示延迟的分段" title="Permanent link">&para;</a></h2>
+<p><strong>总耗时只能说明慢，不能说明哪里慢。</strong> 同一个「5 分 30 秒」，可能大部分花在进入引擎之前。</p>
 <ul>
-<li><strong>Per-update</strong>：每次聚合值变化就交给 sink。发布端少等一轮，但热键频繁改写会增加 sink 的写入和提交压力；页面仍可能在两次查询之间跳过中间值。</li>
-<li><strong>合并 window 更新</strong>：在发布周期内，每个键只交付最新累计值。同一键变化 N 次，可以把 N 次逻辑写入降为一次，但只在发布端合并并不会省掉前面的聚合计算。周期越长，越容易错过页面刷新。Siddhi 5.1 的 <a href="https://siddhi.io/en/v5.1/docs/query-guide/#output-rate-limiting">Output Rate Limiting</a> 是把发出频率放在查询输出端控制的对照。</li>
-<li><strong>查询内置 Materialized View</strong>：引擎持续维护可查询的聚合结果，页面直接读，不再为看板另写一份外部表。计算和 state 维护还在；开销落在引擎的提交与查询服务上，查询并发和刷新频率仍要计入预算。多个页面若反复查同一批区域和 window，可以共用一次查询结果，但缓存保留时间也要算进显示延迟。<a href="https://docs.risingwave.com/performance/troubleshoot-e2e-latency#materialized-views-vs-sink-latency">RisingWave 的文档</a>说明，Materialized View 更新要等相应 barrier 全局提交后才对 batch query 可见；提交后还要等页面来查。</li>
+<li><strong>Event Time 到显示</strong>：5 分 30 秒，其中 5 分 10 秒发生在进入引擎之前。只看这一段，不能断定作业处理慢。</li>
+<li><strong>进入引擎到显示</strong>：20 秒，分成两段。</li>
+<li><strong>到结果可查</strong>：2 秒。「结果可查」指读端已经能取到新值，不是 operator 刚算完。</li>
+<li><strong>刷新等待</strong>：18 秒，即结果可查之后、页面下一次查询之前的空档。</li>
 </ul>
-<p>执行节奏和出数语义是两件事。<a href="https://spark.apache.org/docs/4.0.2/streaming/apis-on-dataframes-and-datasets.html#output-modes">Spark Structured Streaming 4.0.2</a> 默认用 micro-batch，并非只有这一种执行模式。对带 Watermark 的 Event Time window 聚合，默认执行模式下，<strong>Update</strong> 每批输出有变化的行，不是每条支付都写一次；<strong>Append</strong> 等该行封定后追加，不先发 42 再发 43。选 Update 还要核对 sink 能否应用更新。<a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/concepts/sql-table-concepts/dynamic_tables/">Flink 2.3 的 dynamic table</a>可用带唯一键的 upsert stream 表达变化；这定义了接收方如何应用 43，不等于保证何时对外可查。</p>
-<h2 id="84-新鲜度与写入验收">8.4 新鲜度与写入验收<a class="headerlink" href="#84-新鲜度与写入验收" title="Permanent link">&para;</a></h2>
+<p><strong>发布晚一点，可能让显示晚一整轮。</strong> 若合并发布让 43 到 10:07:40 才可查，10:07:30 的刷新仍显示 42，要到 10:08:00 才显示 43。</p>
+<ul>
+<li>进入引擎到显示从 20 秒变成 50 秒，其中刷新等待为 20 秒。</li>
+<li>发布只晚了 28 秒，显示却晚了一轮刷新。</li>
+</ul>
+<h2 id="82-接收规则何时修正何时封定">8.2 接收规则：何时修正、何时封定<a class="headerlink" href="#82-接收规则何时修正何时封定" title="Permanent link">&para;</a></h2>
+<p><strong>先定哪些迟到记录参与计算，再选何时发布结果。</strong> 沿用<a href="../03-%E7%BB%93%E6%9E%9C%E6%97%B6%E6%9C%BA/">第 3 章</a>的区分：提前发布、停止接收和清理 state 不必同时发生。</p>
+<p>需要明确三件事：</p>
+<ul>
+<li><strong>接收边界</strong>：按记录时间戳过滤，还是按所属 window 的保留期限判断。本例按保留期限：10:07:10 读到的支付在进度越界前被接纳，留在最终的 43 里。</li>
+<li><strong>发布时机</strong>：窗末就发暂估值，还是只发封定值。只展示封定值也可以，但首个数字会更晚，不能同时承诺窗末就有暂估值。</li>
+<li><strong>超界记录</strong>：封定后才到的记录可以归档用于对账，但不能悄悄修改线上的封定值。</li>
+</ul>
+<h2 id="83-stable-window-key-与-upsert">8.3 Stable Window Key 与 upsert<a class="headerlink" href="#83-stable-window-key-与-upsert" title="Permanent link">&para;</a></h2>
+<p><strong>修正要落在同一行上。</strong> 晚到的支付把 42 改成 43，而不是新增一行 +1，再让页面自己求和。</p>
+<p><strong>stable window key</strong>（稳定的结果键）用来定位这一行，由区域、window start 和 window end 组成。</p>
+<ul>
+<li><strong>固定分窗规则</strong>：时区和窗口边界一经约定就不再变，重试和迟到修正都用同一个键。</li>
+<li><strong>sink 做 upsert</strong>：同键存在就更新，否则插入。发布的是累计值，不是增量。</li>
+</ul>
+<p><strong>upsert 还要挡住两种错误：</strong></p>
+<ul>
+<li><strong>重试</strong>：相同版本重复交付时，不能多加一次。</li>
+<li><strong>乱序</strong>：旧版本 42 晚于新版本 43 到达时，不能把 43 覆盖回 42。</li>
+</ul>
+<p>结果键只定位输出行，不负责对输入支付去重。外部提交和重放的边界见<a href="../07-%E5%A4%96%E9%83%A8%E5%8F%AF%E8%A7%81%E7%BB%93%E6%9E%9C/">第 7 章</a>。</p>
+<h2 id="84-交付方式与成本">8.4 交付方式与成本<a class="headerlink" href="#84-交付方式与成本" title="Permanent link">&para;</a></h2>
+<p><strong>三种交付方式都能让 43 出现在页面上，区别在于成本落在哪里。</strong></p>
+<ul>
+<li><strong>Per-update（逐次推送）</strong>：每次聚合值变化就交给 sink。</li>
+<li><strong>收益</strong>：发布端少等一轮。</li>
+<li><strong>代价</strong>：热键频繁改写，会增加 sink 的写入和提交压力；页面仍可能在两次查询之间跳过中间值。</li>
+<li><strong>合并 window 更新</strong>：在一个发布周期内，每个键只交付最新累计值。</li>
+<li><strong>收益</strong>：同一键变化 N 次，N 次逻辑写入可以降为一次。</li>
+<li><strong>代价</strong>：只在发布端合并，不会省掉前面的聚合计算；周期越长，越容易错过页面刷新（见 8.1 的 10:07:40 例子）。</li>
+<li><strong>对照</strong>：Siddhi 5.1 的 <a href="https://siddhi.io/en/v5.1/docs/query-guide/#output-rate-limiting">Output Rate Limiting</a> 把发出频率放在查询的输出端控制。</li>
+<li><strong>查询内置 Materialized View</strong>：引擎持续维护可查询的聚合结果，页面直接读，不再为看板另写一份外部表。</li>
+<li><strong>收益</strong>：省掉外部结果表；多个页面反复查同一批区域和 window 时，可以共用一次查询结果。</li>
+<li><strong>代价</strong>：计算和 state 维护仍在，开销转移到引擎的提交与查询服务上。查询并发和刷新频率要计入预算，缓存保留时间也要算进显示延迟。</li>
+</ul>
+<h2 id="85-引擎对照执行节奏与出数语义">8.5 引擎对照：执行节奏与出数语义<a class="headerlink" href="#85-引擎对照执行节奏与出数语义" title="Permanent link">&para;</a></h2>
+<p><strong>执行节奏（多久算一轮）和出数语义（发出暂估值还是只发最终值）是两件事。</strong> 同一个 micro-batch 引擎，可以每批发出变化，也可以等封定后再发。</p>
+<table>
+<thead>
+<tr>
+<th>引擎</th>
+<th>暂估值与最终值</th>
+<th>修正怎样应用</th>
+<th>何时对读端可见</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Spark Structured Streaming 4.0.2</td>
+<td><code>Update</code> 每批输出有变化的行；<code>Append</code> 等封定后追加</td>
+<td>选 <code>Update</code> 要核对 sink 能否应用更新</td>
+<td>取决于 sink</td>
+</tr>
+<tr>
+<td>Flink 2.3</td>
+<td>dynamic table 持续变化</td>
+<td>带唯一键的 upsert stream</td>
+<td>不由 changelog 语义决定</td>
+</tr>
+<tr>
+<td>RisingWave</td>
+<td>Materialized View 持续维护</td>
+<td>引擎内更新同一行</td>
+<td>barrier 全局提交后，再等页面来查</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li><strong>Spark</strong>：<a href="https://spark.apache.org/docs/4.0.2/streaming/apis-on-dataframes-and-datasets.html#output-modes">Spark Structured Streaming 4.0.2</a> 默认用 micro-batch，但并非只有这一种执行模式。对带 Watermark 的 Event Time window 聚合，在默认执行模式下，<code>Update</code> 不会每条支付写一次；<code>Append</code> 不会先发 42 再发 43。</li>
+<li><strong>Flink</strong>：<a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/concepts/sql-table-concepts/dynamic_tables/">Flink 2.3 的 dynamic table</a> 可以用带唯一键的 upsert stream 表达变化。这定义了接收方怎样应用 43，不保证 43 何时对外可查。</li>
+<li><strong>RisingWave</strong>：<a href="https://docs.risingwave.com/performance/troubleshoot-e2e-latency#materialized-views-vs-sink-latency">RisingWave 的文档</a>说明，Materialized View 的更新要等相应 barrier 全局提交后，才对 batch query 可见；提交之后还要等页面来查。</li>
+</ul>
+<h2 id="86-新鲜度与写入验收">8.6 新鲜度与写入验收<a class="headerlink" href="#86-新鲜度与写入验收" title="Permanent link">&para;</a></h2>
+<p><strong>验收要把「多快显示」和「写了多少」放在同一组输入下测。</strong></p>
 <ol>
-<li><strong>核对接收与显示顺序。</strong> 重放同一批支付，固定时间戳、刷新时刻和进度推进顺序；确认那笔晚到支付在两种模式下都被接纳，再推进 Watermark 到封定边界。提前发布模式应看到 42 → 43，封定发布模式应从无结果直接到 43。另起一轮、从相同初始状态重放，把同一笔支付移到封定后才投递，确认只走约定的对账路径。</li>
-<li><strong>分别计时与计数。</strong> 在相同输入和查询负载下，比较 per-update 与合并发布。记下 source 读入、读端首次可查和页面显示的时刻；首次可见单独统计，对被接纳的修正算引擎读入到显示的 p95（第 95 百分位）。若中间值被合并，以首次显示已包含该笔支付的版本为准，超过验收时限仍未显示的单列为未达标，不用只统计成功样本的 p95 来宣布通过。同时记录落库行更新次数、提交批次和查询耗时；不能把一次批量提交当作只改一行。</li>
-<li><strong>保留定位证据。</strong> 若 43 已可查但页面仍显示 42，先查刷新或缓存；若读端也没有 43，再核对接收边界、计算进度与提交。沿这组时间戳进入<a href="../11-%E7%BB%93%E6%9E%9C%E5%8F%98%E6%85%A2%E6%88%96%E5%81%9C%E6%9B%B4/">第 11 章：结果变慢或停更</a>，不要只凭页面停更就判断作业卡住。</li>
+<li><strong>核对接收与显示顺序。</strong> 重放同一批支付，固定时间戳、刷新时刻和进度推进顺序。</li>
+<li>确认那笔晚到支付在两种发布模式下都被接纳，再把 Watermark 推进到封定边界。</li>
+<li>提前发布模式应看到 42 → 43；封定发布模式应从无结果直接到 43。</li>
+<li>另起一轮，从相同初始状态重放，把同一笔支付推迟到封定后才投递，确认它只进入约定的对账路径。</li>
+<li><strong>分别计时与计数。</strong> 在相同输入和查询负载下，比较 per-update 与合并发布。</li>
+<li><strong>计时</strong>：记下 source 读入、读端首次可查和页面显示的时刻。首次可见单独统计；对被接纳的修正，计算从引擎读入到显示的 p95（第 95 百分位）。</li>
+<li><strong>未达标样本</strong>：中间值被合并时，以第一次显示已包含该笔支付的版本为准；超过验收时限仍未显示的单列为未达标，不能只用成功样本的 p95 宣布通过。</li>
+<li><strong>写入量</strong>：同时记录落库行的更新次数、提交批次和查询耗时。一次批量提交不等于只改了一行。</li>
+<li><strong>保留定位证据。</strong></li>
+<li>43 已可查但页面仍显示 42：先查刷新或缓存。</li>
+<li>读端也没有 43：再核对接收边界、计算进度与提交。</li>
+<li>沿这组时间戳进入<a href="../11-%E7%BB%93%E6%9E%9C%E5%8F%98%E6%85%A2%E6%88%96%E5%81%9C%E6%9B%B4/">第 11 章：结果变慢或停更</a>，不要只凭页面停更就判断作业卡住。</li>
 </ol>
+<h2 id="小结">小结<a class="headerlink" href="#小结" title="Permanent link">&para;</a></h2>
+<p>回到开头的问题：</p>
+<ul>
+<li><strong>首个数字多快能看到</strong>：取决于是否在窗末发布暂估值（8.2）。如果发布，窗末后的首次可见受发布方式和刷新周期共同影响（8.1、8.4）。</li>
+<li><strong>晚到的支付多久之内还能修正</strong>：由约定的接收边界决定，本例按 window 保留期限，Watermark 到 10:08 封定。封定之后再来的记录进入对账，不改线上值（8.2）。</li>
+<li><strong>修正多快显示，以及是否显示正确</strong>：速度看「结果可查」加「刷新等待」两段（8.1）；正确性靠 stable window key 和 upsert，同时挡住重试和乱序（8.3）。</li>
+<li><strong>代价落在哪里</strong>：逐次推送压 sink，合并更新可能错过一轮刷新，物化视图把负载移到引擎的提交与查询服务上（8.4）。引擎的执行节奏不决定出数语义，要单独选择（8.5）。</li>
+<li><strong>怎样验收</strong>：首次可见与修正可见分开计时，未达标样本单列，写入量和延迟一起看（8.6）。</li>
+</ul>
+<p>回到例子：10:05 的 42 是窗末发布的暂估值；10:07:10 的晚到支付因窗口仍在接收而计入，并通过同一个键更新为 43；它在 10:07:12 可查，10:07:30 才显示，中间 18 秒是刷新等待；10:08 封定后，43 不再变化。</p>
+<p>看板的数字可以覆盖修正，下一章的告警却发出去就收不回来：同样是迟到和重放，在那里会变成漏发和重复通知。</p>
 <p><a href="../00-%E5%BA%8F%E7%AB%A0/#全书总览">全书总览</a> · <a href="../part-02-%E5%BA%94%E7%94%A8%E7%AF%87%E5%BA%8F%E7%AB%A0/">应用篇序章</a> · <a href="../07-%E5%A4%96%E9%83%A8%E5%8F%AF%E8%A7%81%E7%BB%93%E6%9E%9C/">上一章：外部可见结果</a> · <a href="../09-%E5%AE%9E%E6%97%B6%E5%91%8A%E8%AD%A6/">下一章：实时告警</a></p></div>
             </div>
         </div>

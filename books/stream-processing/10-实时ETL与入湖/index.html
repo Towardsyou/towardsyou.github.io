@@ -59,19 +59,31 @@
             
             <li class="nav-item" data-bs-level="1"><a href="#第-10-章实时-etl-与入湖" class="nav-link">第 10 章｜实时 ETL 与入湖</a>
               <ul class="nav flex-column">
+            <li class="nav-item" data-bs-level="2"><a href="#贯穿例子扫描期间被更正的订单" class="nav-link">贯穿例子：扫描期间被更正的订单</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
             <li class="nav-item" data-bs-level="2"><a href="#101-数据库-cdc-的初始-snapshot-与-change-log" class="nav-link">10.1 数据库 CDC 的初始 Snapshot 与 Change Log</a>
               <ul class="nav flex-column">
               </ul>
             </li>
-            <li class="nav-item" data-bs-level="2"><a href="#102-应用-backfilllive-输入与维表语义" class="nav-link">10.2 应用 Backfill、Live 输入与维表语义</a>
+            <li class="nav-item" data-bs-level="2"><a href="#102-应用-backfill-与-live-输入" class="nav-link">10.2 应用 Backfill 与 Live 输入</a>
               <ul class="nav flex-column">
               </ul>
             </li>
-            <li class="nav-item" data-bs-level="2"><a href="#103-写入批次commit-与-compaction" class="nav-link">10.3 写入批次、Commit 与 Compaction</a>
+            <li class="nav-item" data-bs-level="2"><a href="#103-维表版本与写入语义" class="nav-link">10.3 维表版本与写入语义</a>
               <ul class="nav flex-column">
               </ul>
             </li>
-            <li class="nav-item" data-bs-level="2"><a href="#104-上线验证与对账" class="nav-link">10.4 上线验证与对账</a>
+            <li class="nav-item" data-bs-level="2"><a href="#104-写入批次commit-与-compaction" class="nav-link">10.4 写入批次、Commit 与 Compaction</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#105-上线验证与对账" class="nav-link">10.5 上线验证与对账</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#小结" class="nav-link">小结</a>
               <ul class="nav flex-column">
               </ul>
             </li>
@@ -83,13 +95,30 @@
                     <div class="col-md-9" role="main">
 
 <h1 id="第-10-章实时-etl-与入湖">第 10 章｜实时 ETL 与入湖<a class="headerlink" href="#第-10-章实时-etl-与入湖" title="Permanent link">&para;</a></h1>
-<p>入湖管道清洗订单、补齐商户资料，再把结果写入湖表。首次接入订单库时，扫描还没结束，订单 <code>O17</code> 的金额就从 100 元更正为 120 元。目标是每个订单只保留一行当前状态。假设初始读取视图与 change log 的位置 <code>P100</code> 对齐，<code>P101</code> 的更新携带变更后的整行，目标按订单键和版本合并。</p>
+<p>入湖管道清洗订单、补齐商户资料，再把结果持续写入湖表。数据从四个方向汇入同一张表：源库的存量快照、其后的增量变更、应用的历史补数，以及实时输入。本章要回答：<strong>这几路怎样接成一张不漏、不重、不倒退的表？补的商户资料取哪个版本？写入后多久能被读到，又要付出什么维护成本？</strong></p>
+<p><strong>本章结论</strong></p>
+<ul>
+<li><strong>CDC 的存量和增量能否接上，取决于读取视图和日志位置是否由同一个协议协调，</strong>而不是扫描何时结束。（10.1）</li>
+<li><strong>应用 backfill 与 live 输入写同一个键时，限速解决不了冲突。</strong> 范围重叠就按主键和版本合并，范围能切开就按分区隔离。（10.2）</li>
+<li><strong>维表取哪个版本由业务定义，join 不会自动选对。</strong> 写入方式也要匹配：不可变明细用 append，当前状态用 upsert。（10.3）</li>
+<li><strong>计算完成不等于读者可见。</strong> 提交越频繁越新鲜，但会产生更多小文件和 snapshot；compaction 能缓解，也会争用资源。（10.4）</li>
+<li><strong>历史范围对齐和实时新鲜度是两项验收，</strong>不能互相代替。（10.5）</li>
+</ul>
+<p><strong>前提</strong></p>
+<ul>
+<li>目标是每个订单只保留一行当前状态。</li>
+<li>初始读取视图与 change log 的位置 <code>P100</code> 对齐；<code>P101</code> 的更新携带变更后的整行。</li>
+<li>目标表按订单键和版本合并。</li>
+</ul>
+<h2 id="贯穿例子扫描期间被更正的订单">贯穿例子：扫描期间被更正的订单<a class="headerlink" href="#贯穿例子扫描期间被更正的订单" title="Permanent link">&para;</a></h2>
+<p>首次接入订单库时，扫描还没结束，订单 <code>O17</code> 的金额就从 100 元更正为 120 元。</p>
 <table>
 <thead>
 <tr>
 <th>时间</th>
 <th>同一订单跨越切换边界</th>
-<th style="text-align: right;">目标行的金额</th>
+<th style="text-align: right;">目标行金额</th>
+<th>见</th>
 </tr>
 </thead>
 <tbody>
@@ -97,54 +126,124 @@
 <td>10:00</td>
 <td>建立 <code>P100</code> 的一致读取视图，<code>O17</code> 的版本是 <code>v1</code></td>
 <td style="text-align: right;">—</td>
+<td>10.1</td>
 </tr>
 <tr>
 <td>10:01</td>
 <td>源库在 <code>P101</code> 提交 <code>v2</code>；扫描仍按原视图读取</td>
 <td style="text-align: right;">—</td>
+<td>10.1</td>
 </tr>
 <tr>
 <td>10:02</td>
 <td>写入扫描得到的 <code>v1</code></td>
 <td style="text-align: right;">100</td>
+<td>10.1</td>
 </tr>
 <tr>
 <td>10:03</td>
-<td>接续 change log，应用 <code>v2</code>；若重送同版本，不再生效</td>
+<td>接续 change log，应用 <code>v2</code>；同版本重送不再生效</td>
 <td style="text-align: right;">120</td>
+<td>10.1、10.2</td>
+</tr>
+<tr>
+<td>之后</td>
+<td>应用补数又送来 <code>v1</code></td>
+<td style="text-align: right;">仍为 120</td>
+<td>10.2</td>
 </tr>
 </tbody>
 </table>
-<p>漏掉 <code>P101</code> 就只剩 100 元；把两版都当新订单追加，再求和就会得到 220 元。正确结果是 <strong>一行、120 元</strong>，切换前后只净增 20 元。即使应用补数稍后又送来 <code>v1</code>，也不能把 <code>v2</code> 覆盖掉。</p>
+<p><strong>正确结果是一行、120 元，切换前后只净增 20 元。</strong></p>
+<ul>
+<li><strong>漏掉 <code>P101</code></strong>：只剩 100 元。</li>
+<li><strong>把两版都当新订单追加，再求和</strong>：得到 220 元。</li>
+<li><strong>补数送来的 <code>v1</code> 覆盖了 <code>v2</code></strong>：倒退回 100 元。</li>
+</ul>
 <h2 id="101-数据库-cdc-的初始-snapshot-与-change-log">10.1 数据库 CDC 的初始 Snapshot 与 Change Log<a class="headerlink" href="#101-数据库-cdc-的初始-snapshot-与-change-log" title="Permanent link">&para;</a></h2>
-<p><strong>CDC（Change Data Capture）</strong> 把数据库已提交的 insert、update 和 delete 转成可消费的变更。初始 snapshot 提供存量，change log 提供其后发生的变更。两段能否接上，取决于读取视图和日志位置是否由同一个协议协调，而不是扫描结束的时间。</p>
+<p><strong>CDC（Change Data Capture）把数据库已提交的 insert、update 和 delete 转成可消费的变更。</strong> 初始 snapshot 提供存量，change log 提供其后发生的变更。</p>
+<p><strong>两段能否接上，取决于读取视图和日志位置是否由同一个协议协调。</strong> 有两种做法：</p>
 <ul>
-<li><strong>一致读取视图与位置。</strong> 扫描看到的是边界内的状态，哪怕某行实际读得更晚，也不会混入边界之外的更新。随后按 connector 约定从对应位置续读，补上视图没有纳入的变更。不能等扫描完才取当前位置，否则扫描期间的变更可能同时落在两段之外。</li>
-<li><strong>Connector 明示的衔接协议。</strong> 如果分块扫描不共享一个读取视图，就要按该 connector 的协议判断每块的边界，以及扫描行与并发变更冲突时以谁为准。分块只是扫描方式，不保证衔接正确。核对 log retention 时，记录续读所需位置与源端当前最早可读的位置；前者若早于后者，就不能证明变更仍可完整重放。</li>
+<li><strong>一致读取视图加对齐的位置</strong>：扫描看到的是边界内的状态，即使某行实际读得更晚，也不会混入边界之外的更新。随后按 connector 约定从对应位置续读，补上视图没有纳入的变更。</li>
+<li><strong>反例</strong>：等扫描完再取当前位置，扫描期间的变更可能同时落在两段之外。</li>
+<li><strong>Connector 明示的衔接协议</strong>：分块扫描不共享一个读取视图时，要按 connector 的协议判断每块的边界，以及扫描行和并发变更冲突时以谁为准。分块只是扫描方式，不保证衔接正确。</li>
 </ul>
-<p><a href="https://debezium.io/documentation/reference/stable/connectors/postgresql.html#postgresql-snapshots">Debezium PostgreSQL</a> 文档把初始扫描的日志位置和后续续读连在一起，并说明视图一致性取决于 snapshot isolation。RisingWave 的 <a href="https://docs.risingwave.com/ingestion/sources/postgresql/pg-cdc">PostgreSQL CDC</a> 从 WAL（数据库事务日志）消费变更；对来自 shared source 的 CDC table，默认启用初始 snapshot，关闭后只接收新变更。这个开关不能替应用补齐历史，也不能据此把上表的单一读取视图套到它的分块扫描。</p>
-<h2 id="102-应用-backfilllive-输入与维表语义">10.2 应用 Backfill、Live 输入与维表语义<a class="headerlink" href="#102-应用-backfilllive-输入与维表语义" title="Permanent link">&para;</a></h2>
-<p><strong>应用 backfill</strong> 是用历史输入重算指定范围的业务结果，不是 CDC connector 初始化源表。它会与 live 输入争用计算和 I/O，还可能写到同一个结果键。限速能保护实时新鲜度，不能解决两路写入的冲突。</p>
+<p><strong>还要确认变更仍可重放。</strong> 核对 log retention 时，记录续读所需的位置和源端当前最早可读的位置；前者早于后者，就不能证明变更还能完整重放。</p>
+<p><strong>两个实现的做法：</strong></p>
 <ul>
-<li><strong>范围重叠：按主键和版本合并。</strong> 对同一订单只接受更高版本的完整状态；同版本重试不再生效。同版本内容不一致应单独核对，不能按最后到达者取胜。两路必须有同一套可比较的版本；delete 也要保留版本信息，避免迟到的旧行复活。</li>
-<li><strong>范围可切开：按分区隔离。</strong> 先约定双方的写入范围，把 backfill 写到独立分区或暂存表，核对后再发布。迟到变更若仍可能进入历史分区，就暂存并在发布时补齐，或回到版本合并；不能把按日期切开当成没有重叠的证明。</li>
+<li><strong>Debezium</strong>：<a href="https://debezium.io/documentation/reference/stable/connectors/postgresql.html#postgresql-snapshots">Debezium PostgreSQL</a> 的文档把初始扫描的日志位置和后续续读连在一起，并说明视图一致性取决于 snapshot isolation。</li>
+<li><strong>RisingWave</strong>：<a href="https://docs.risingwave.com/ingestion/sources/postgresql/pg-cdc">PostgreSQL CDC</a> 从 WAL（数据库事务日志）消费变更。来自 shared source 的 CDC table 默认启用初始 snapshot，关闭后只接收新变更。</li>
+<li>这个开关不能替应用补齐历史，也不能据此把上面的单一读取视图套到它的分块扫描上。</li>
 </ul>
-<p><a href="https://docs.risingwave.com/processing/backfill">RisingWave 的 materialized view backfill</a> 又是另一层初始化：从已有上游建立查询状态；在支持 snapshot backfill 的路径上，按 epoch 扫描再追上增量，并可限制回填读速。它不负责规定外部历史订单与 live 订单之间谁覆盖谁。</p>
-<p><strong>商户维表的版本由业务定义。</strong> 做支付发生时的归属，用 event-time <strong>as-of join</strong>，按支付时间取当时有效的商户版本；历史重算也要保留相应的维表版本和有效期。若目标是按当前商户资料查询，就用当前视图，并明确商户更新或删除是否要修正已入湖订单。仅在处理时 lookup 当前资料，不等于持续刷新旧结果；无匹配时也要明确保留空值、等待补齐还是排除。</p>
+<h2 id="102-应用-backfill-与-live-输入">10.2 应用 Backfill 与 Live 输入<a class="headerlink" href="#102-应用-backfill-与-live-输入" title="Permanent link">&para;</a></h2>
+<p><strong>应用 backfill 是用历史输入重算指定范围的业务结果，</strong>不是 CDC connector 初始化源表。它会与 live 输入争用计算和 I/O，还可能写到同一个结果键上。</p>
+<p><strong>限速能保护实时新鲜度，解决不了两路写入的冲突。</strong> 冲突按范围是否重叠来处理：</p>
 <ul>
-<li><strong>Append</strong> 适合不可变的事件明细；也可以追加带版本和操作类型的 changelog，但读者要按变更解释，不能把它直接当当前表。<strong>Upsert</strong> 按键插入或替换；若结果会撤回，还要确认 sink 能传播 delete。</li>
-<li><a href="https://spark.apache.org/docs/4.0.2/streaming/apis-on-dataframes-and-datasets.html#join-operations">Spark Structured Streaming 4.0.2</a> 的 stream-static join 不维护 join state，但不会因静态侧改变就重算已输出的订单。用 stream-stream join 时，两侧会保留未决匹配所需的 state；要限制其增长，需检查 watermark 和时间条件。两种 join 都不会自动选出业务上的有效版本。RisingWave 的 <a href="https://docs.risingwave.com/processing/sql/joins#process-time-temporal-joins">process-time temporal join</a> 也只在左侧有变更时产出结果，右侧更新本身不回改历史。</li>
+<li><strong>范围重叠：按主键和版本合并。</strong></li>
+<li>同一订单只接受更高版本的完整状态，同版本重试不再生效。</li>
+<li>同版本内容不一致时单独核对，不能按最后到达者取胜。</li>
+<li>两路必须使用同一套可比较的版本；delete 也要保留版本信息，避免迟到的旧行复活。</li>
+<li><strong>范围能切开：按分区隔离。</strong></li>
+<li>先约定双方的写入范围，把 backfill 写到独立分区或暂存表，核对后再发布。</li>
+<li>迟到变更仍可能进入历史分区时，就先暂存、发布时补齐，或者回到版本合并。按日期切开，不能当成没有重叠的证明。</li>
 </ul>
-<h2 id="103-写入批次commit-与-compaction">10.3 写入批次、Commit 与 Compaction<a class="headerlink" href="#103-写入批次commit-与-compaction" title="Permanent link">&para;</a></h2>
-<p><strong>计算完成不等于读者可见。</strong> Spark Structured Streaming 4.0.2 默认用 micro-batch，但并非只有这种模式。对于采用每批提交的兼容 Iceberg connector，频繁触发能缩短等批时间，也可能产生更多小文件和 table snapshots。<a href="https://iceberg.apache.org/docs/1.10.0/spark-structured-streaming/#streaming-writes">Iceberg 1.10.0 的 Spark streaming writer 文档</a>列出 <code>append</code> 与 <code>complete</code>（整表替换），两者都不是按键 upsert；用 <code>foreachBatch</code> 自定义写入时，要另行保证目标端的合并和重试语义。</p>
-<p>Flink 2.3 的常驻流水线不必等 micro-batch 才开始计算，但这不代表湖表逐行可见。对<a href="../07-%E5%A4%96%E9%83%A8%E5%8F%AF%E8%A7%81%E7%BB%93%E6%9E%9C/">第 7 章</a>所限定的 Iceberg sink，发布受 checkpoint 和外部 commit 共同约束；该案例不证明它兼容 Flink 2.3，上线须另核对所选 connector 的版本支持和提交行为。</p>
-<p><strong>Compaction</strong> 重写小文件以降低读者打开文件和规划扫描的成本，但会增加后台 I/O，并可能与实时写入争用资源。可以先在新鲜度预算内合并提交，再看文件大小分布是否仍需要 compaction；写入分区过细时，单纯延长间隔也未必能攒出大文件。<a href="https://docs.risingwave.com/get-started/recipes/lakehouse-ingestion">RisingWave 入湖方案</a>展示由其托管 catalog 并执行 compaction；<a href="https://doc.arroyo.dev/docs/connectors/iceberg/">Arroyo 的 Iceberg sink</a>则把这项维护留给外部。选型时要明确谁负责维护，不只看谁能写入。</p>
-<h2 id="104-上线验证与对账">10.4 上线验证与对账<a class="headerlink" href="#104-上线验证与对账" title="Permanent link">&para;</a></h2>
+<p><strong>可作为对照</strong>：<a href="https://docs.risingwave.com/processing/backfill">RisingWave 的 materialized view backfill</a> 是另一层初始化，从已有上游建立查询状态。在支持 snapshot backfill 的路径上，它按 epoch 扫描再追上增量，并可以限制回填的读取速度。它不负责规定外部历史订单与 live 订单之间谁覆盖谁。</p>
+<h2 id="103-维表版本与写入语义">10.3 维表版本与写入语义<a class="headerlink" href="#103-维表版本与写入语义" title="Permanent link">&para;</a></h2>
+<p><strong>商户维表取哪个版本，由业务定义。</strong></p>
 <ul>
-<li><strong>范围与源位置：</strong> 记录 backfill 覆盖的分区、两路交界和 CDC 起点；选定一个核对水位，按各路 source position 对齐源数据，检查交界处的缺键、重复键、旧版本覆盖和 delete 遗漏。</li>
-<li><strong>目标 snapshots：</strong> 记录覆盖该水位的目标 branch 与 snapshot ID，在那个版本上按分区核对行数、按键版本和金额；对照可用的提交记录，确认经历重试后没有重复生效。不能用引擎内部进度代替读者实际可查的结果。</li>
-<li><strong>实时新鲜度：</strong> 分别在平时、backfill 和 compaction 期间测量从源端提交到湖表读者查到的耗时。历史范围对齐和实时延迟达标是两项验收，不能互相代替。</li>
+<li><strong>支付发生时的归属</strong>：用 event-time <strong>as-of join</strong>，按支付时间取当时有效的商户版本。历史重算也要保留相应的维表版本和有效期。</li>
+<li><strong>按当前商户资料查询</strong>：用当前视图，并明确商户更新或删除时，是否要修正已入湖的订单。</li>
+<li><strong>处理时 lookup 当前资料</strong>：不等于持续刷新旧结果。</li>
+<li><strong>无匹配</strong>：要明确是保留空值、等待补齐，还是排除。</li>
 </ul>
+<p><strong>join 不会自动选出业务上的有效版本。</strong></p>
+<ul>
+<li><strong>Spark stream-static join</strong>：<a href="https://spark.apache.org/docs/4.0.2/streaming/apis-on-dataframes-and-datasets.html#join-operations">Spark Structured Streaming 4.0.2</a> 的 stream-static join 不维护 join state，但静态侧改变时，不会重算已输出的订单。</li>
+<li><strong>Spark stream-stream join</strong>：两侧都会保留未决匹配所需的 state；要限制 state 增长，需要检查 watermark 和时间条件。</li>
+<li><strong>RisingWave process-time temporal join</strong>：<a href="https://docs.risingwave.com/processing/sql/joins#process-time-temporal-joins">process-time temporal join</a> 只在左侧有变更时产出结果，右侧更新本身不会回改历史。</li>
+</ul>
+<p><strong>写入方式要匹配结果的性质。</strong></p>
+<ul>
+<li><strong>Append</strong>：适合不可变的事件明细。也可以追加带版本和操作类型的 changelog，但读者要按变更解释，不能直接当作当前表。</li>
+<li><strong>Upsert</strong>：按键插入或替换。结果会撤回时，还要确认 sink 能传播 delete。</li>
+</ul>
+<h2 id="104-写入批次commit-与-compaction">10.4 写入批次、Commit 与 Compaction<a class="headerlink" href="#104-写入批次commit-与-compaction" title="Permanent link">&para;</a></h2>
+<p><strong>计算完成不等于读者可见；提交的节奏决定新鲜度，也决定文件数量。</strong></p>
+<ul>
+<li><strong>Spark</strong>：Spark Structured Streaming 4.0.2 默认用 micro-batch，但并非只有这种模式。对每批提交的兼容 Iceberg connector，频繁触发能缩短等批时间，也可能产生更多小文件和 table snapshot。</li>
+<li><a href="https://iceberg.apache.org/docs/1.10.0/spark-structured-streaming/#streaming-writes">Iceberg 1.10.0 的 Spark streaming writer 文档</a>列出 <code>append</code> 与 <code>complete</code>（整表替换），两者都不是按键 upsert。用 <code>foreachBatch</code> 自定义写入时，要另行保证目标端的合并和重试语义。</li>
+<li><strong>Flink</strong>：Flink 2.3 的常驻流水线不必等 micro-batch 才开始计算，但湖表不会因此逐行可见。</li>
+<li>对<a href="../07-%E5%A4%96%E9%83%A8%E5%8F%AF%E8%A7%81%E7%BB%93%E6%9E%9C/">第 7 章</a>所限定的 Iceberg sink，发布受 checkpoint 和外部 commit 共同约束。该案例不证明它兼容 Flink 2.3，上线前要另外核对所选 connector 的版本支持和提交行为。</li>
+</ul>
+<p><strong>Compaction 重写小文件，降低读者打开文件和规划扫描的成本。</strong></p>
+<ul>
+<li><strong>代价</strong>：增加后台 I/O，并可能与实时写入争用资源。</li>
+<li><strong>顺序</strong>：先在新鲜度预算内合并提交，再看文件大小分布是否仍需要 compaction。写入分区过细时，只延长提交间隔也未必能攒出大文件。</li>
+<li><strong>谁来维护</strong>：<a href="https://docs.risingwave.com/get-started/recipes/lakehouse-ingestion">RisingWave 的入湖方案</a>展示了由其托管 catalog 并执行 compaction；<a href="https://doc.arroyo.dev/docs/connectors/iceberg/">Arroyo 的 Iceberg sink</a> 则把这项维护留给外部。选型时要明确谁负责维护，不只看谁能写入。</li>
+</ul>
+<h2 id="105-上线验证与对账">10.5 上线验证与对账<a class="headerlink" href="#105-上线验证与对账" title="Permanent link">&para;</a></h2>
+<p><strong>历史范围对齐和实时延迟达标是两项验收。</strong></p>
+<ul>
+<li><strong>范围与源位置</strong></li>
+<li>记录 backfill 覆盖的分区、两路的交界和 CDC 起点。</li>
+<li>选定一个核对水位，按各路 source position 对齐源数据。</li>
+<li>在交界处检查缺键、重复键、旧版本覆盖和 delete 遗漏。</li>
+<li><strong>目标 snapshot</strong></li>
+<li>记录覆盖该水位的目标 branch 与 snapshot ID，在那个版本上按分区核对行数、按键核对版本和金额。</li>
+<li>对照可用的提交记录，确认经历重试后没有重复生效。</li>
+<li>不能用引擎内部进度代替读者实际可查的结果。</li>
+<li><strong>实时新鲜度</strong>：分别在平时、backfill 期间和 compaction 期间，测量从源端提交到湖表读者查到的耗时。</li>
+</ul>
+<h2 id="小结">小结<a class="headerlink" href="#小结" title="Permanent link">&para;</a></h2>
+<p>回到开头的问题：</p>
+<ul>
+<li><strong>怎样接成一张不漏、不重、不倒退的表</strong>：存量和增量靠同一协议协调的读取视图和日志位置接上（10.1）；补数和实时输入靠主键加版本合并，或者按分区隔离（10.2）。版本比较同时挡住了重复和倒退。</li>
+<li><strong>商户资料取哪个版本</strong>：业务先定义是要「支付当时」还是「当前」，再选 as-of join 或当前视图，并说明无匹配和后续变更怎么处理（10.3）。</li>
+<li><strong>多久能读到，代价是什么</strong>：可见性由提交决定。提交越频繁越新鲜，小文件和 snapshot 也越多；compaction 能缓解，但要明确由谁执行、和实时写入怎样分资源（10.4）。</li>
+<li><strong>怎样证明</strong>：在同一个水位上核对源端与目标 snapshot，并在不同负载下分别测新鲜度（10.5）。</li>
+</ul>
+<p>回到例子：<code>O17</code> 在 <code>P100</code> 的视图里读到 <code>v1</code>，从 <code>P101</code> 续读得到 <code>v2</code>，按版本合并后停在一行、120 元；补数后来送来的 <code>v1</code> 版本更低，不会生效。</p>
+<p>应用篇到此结束。排障篇从症状出发：结果变慢、状态膨胀、结果出错时，怎样沿同一条链路找到原因。</p>
 <p><a href="../00-%E5%BA%8F%E7%AB%A0/#全书总览">全书总览</a> · <a href="../09-%E5%AE%9E%E6%97%B6%E5%91%8A%E8%AD%A6/">上一章：实时告警</a> · <a href="../part-03-%E6%8E%92%E9%9A%9C%E7%AF%87%E5%BA%8F%E7%AB%A0/">下一步：排障篇序章</a></p></div>
             </div>
         </div>

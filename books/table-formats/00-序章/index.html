@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="zh_Hans_CN" data-bs-theme="light">
+    <head>
+        <meta charset="utf-8">
+        <meta http-equiv="X-UA-Compatible" content="IE=edge">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        
+        
+        <link rel="canonical" href="https://towardsyou.github.io/books/table-formats/00-%E5%BA%8F%E7%AB%A0/">
+        <link rel="shortcut icon" href="../../img/favicon.ico">
+        <title>开放 Table Format 入门：以 Apache Iceberg 为主线 - Towardsyou 的书架</title>
+        <link href="../../css/bootstrap.min.css" rel="stylesheet">
+        <link href="../../css/fontawesome.min.css" rel="stylesheet">
+        <link href="../../css/brands.min.css" rel="stylesheet">
+        <link href="../../css/solid.min.css" rel="stylesheet">
+        <link href="../../css/v4-font-face.min.css" rel="stylesheet">
+        <link href="../../css/base.css" rel="stylesheet"> 
+    </head>
+
+    <body>
+        <div class="navbar fixed-top navbar-expand-lg navbar-dark bg-primary">
+            <div class="container">
+                <a class="navbar-brand" href="../..">Towardsyou 的书架</a>
+                <!-- Expander button -->
+                <button type="button" class="navbar-toggler" data-bs-toggle="collapse" data-bs-target="#navbar-collapse" aria-controls="navbar-collapse" aria-expanded="false" aria-label="Toggle navigation">
+                    <span class="navbar-toggler-icon"></span>
+                </button>
+
+                <!-- Expanded navigation -->
+                <div id="navbar-collapse" class="navbar-collapse collapse">
+
+                    <ul class="nav navbar-nav ms-md-auto">
+                        <li class="nav-item">
+                            <a href="#" class="nav-link" data-bs-toggle="modal" data-bs-target="#mkdocs_search_modal">
+                                <i class="fa fa-search"></i> 搜索
+                            </a>
+                        </li>
+                            <li class="nav-item">
+                                <a href="https://github.com/Towardsyou/practice/edit/master/docs/table-formats/00-序章.md" class="nav-link">在Towardsyou/practice上编辑
+                                    </a>
+                            </li>
+                    </ul>
+                </div>
+            </div>
+        </div>
+
+        <div class="container">
+            <div class="row">
+                    <div class="col-md-3"><div class="navbar-expand-md bs-sidebar hidden-print affix" role="complementary">
+    <div class="navbar-header">
+        <button type="button" class="navbar-toggler collapsed" data-bs-toggle="collapse" data-bs-target="#toc-collapse" title="目录">
+            <span class="fa fa-angle-down"></span>
+        </button>
+    </div>
+
+    
+    <div id="toc-collapse" class="navbar-collapse collapse card bg-body-tertiary">
+        <ul class="nav flex-column">
+            
+            <li class="nav-item" data-bs-level="1"><a href="#开放-table-format-入门以-apache-iceberg-为主线" class="nav-link">开放 Table Format 入门：以 Apache Iceberg 为主线</a>
+              <ul class="nav flex-column">
+            <li class="nav-item" data-bs-level="2"><a href="#三个贯穿全书的场景" class="nav-link">三个贯穿全书的场景</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#本书的范围" class="nav-link">本书的范围</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#案例选型与设计路线" class="nav-link">案例选型与设计路线</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#全书总览" class="nav-link">全书总览</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+              </ul>
+            </li>
+        </ul>
+    </div>
+</div></div>
+                    <div class="col-md-9" role="main">
+
+<h1 id="开放-table-format-入门以-apache-iceberg-为主线">开放 Table Format 入门：以 Apache Iceberg 为主线<a class="headerlink" href="#开放-table-format-入门以-apache-iceberg-为主线" title="Permanent link">&para;</a></h1>
+<blockquote>
+<p>序章 · 从一批 Parquet 文件到一张可持续更新的表</p>
+</blockquote>
+<p>一张事件表已有 100 条记录。下一批有 20 条，写入任务把它们分成两个 Parquet 文件，每个 10 条。第一个文件已上传，第二个还没写完，任务就失败了。如果查询直接扫描目录，它可能数出 110 条。但这批数据要么全部发布，要么不发布：失败后应仍然读到 100 条，只有完整批次成功发布后，新的查询才应读到 120 条。</p>
+<p>问题不在 Parquet 文件是否完好，而在于<strong>读者怎么知道哪些文件属于同一个已发布版本</strong>。一种正确的起点是：先写好两个文件，再用一次不会部分生效的 <code>commit</code> 发布新版本。没有成功 <code>commit</code>，第一个文件即使留在存储里，也不属于读者看到的表。一次 <code>commit</code> 能解决批次只发布一半的问题，却不能阻止上游把同一批数据重新提交两次。</p>
+<h2 id="三个贯穿全书的场景">三个贯穿全书的场景<a class="headerlink" href="#三个贯穿全书的场景" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>A · 事件入湖。</strong> 输入是每分钟到达的一批点击和下单事件。读者要按事件发生时间查最近一小时的明细和计数；约束是每批整体可见，发布后的新查询要尽快读到它，不能为了提速而漏掉已发布的迟到事件。高峰时一分钟写一次，日久也不能让小文件拖慢短时间窗口查询。</li>
+<li><strong>B · 订单当前状态。</strong> 输入是数据库的 CDC（change data capture，把新增、更新、删除记录送到下游）。查询要按 <code>order_id</code> 得到最新有效状态。假设源端给每笔订单分配单调递增的 <code>revision</code>：同一订单的 <code>paid@12</code> 先到，<code>created@11</code> 后到，随后 <code>paid@12</code> 又重放一次。正确结果仍是 <code>paid@12</code>，不是最后到达的那条，也不是两条 <code>paid</code>。如果之后收到 <code>delete@13</code>，重放 <code>paid@12</code> 也不能让订单复活。</li>
+<li><strong>C · 报表复算与修正。</strong> 昨天的日报从订单表算出 100 笔已支付订单，今天修正 5 笔误标后，同一业务日期应为 95 笔。运营既要复算出昨天发布的 100，也要让日常查询看到修正后的 95；两者不能靠改回整张线上表来切换。假设历史要能复算 30 天，除了保存表的读取版本，还要保存查询口径、时区及其他输入表的版本。</li>
+</ul>
+<p>这三个场景有三种顺序：事件的<strong>发生时间</strong>决定它归入哪个查询窗口；源端的 <strong><code>revision</code></strong> 决定同一订单哪条变化有效；表的 <strong><code>commit</code> 顺序</strong>决定读者在哪个版本看到这些变化。混用它们，表可以提交成功，结果却仍然错。</p>
+<h2 id="本书的范围">本书的范围<a class="headerlink" href="#本书的范围" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>File format</strong> 定义一个文件怎么存、怎么读。<a href="https://parquet.apache.org/docs/file-format/">Apache Parquet</a> 是面向持久化的 columnar file format；<a href="https://arrow.apache.org/overview/">Apache Arrow</a> 的核心是面向内存分析和数据交换的 columnar layout。它们不定义上述两个 Parquet 文件何时一起对表查询可见。</li>
+<li><strong>Table format</strong> 定义怎样用 metadata 把多个文件组成一张有版本的表。<code>snapshot</code> 是表在某个版本的可读状态，不要求为每个版本拷贝一份数据文件。<code>time travel</code> 是按仍然可读的历史版本查询，不等于按业务时间过滤数据。</li>
+<li><strong>Catalog 与 query engine</strong> 各有职责。Catalog 通常为表名提供查找入口；对不少 Iceberg catalog，还要协调当前 table metadata 的原子更新。这不是所有格式都依赖的同一种服务。Query engine 执行查询和写入；规范允许某项功能，不意味着部署里的每个 engine 和 connector 都支持它。</li>
+</ul>
+<p>全书以对象存储上的分析表为边界，面向会用 SQL、但第一次接触 table format 的读者。我们讨论单表发布、查询、更新与维护，不承诺跨表事务、源端到下游的端到端 exactly-once，也不把历史版本当备份。不展开 Parquet 编码、引擎源码或安装教程。</p>
+<h2 id="案例选型与设计路线">案例选型与设计路线<a class="headerlink" href="#案例选型与设计路线" title="Permanent link">&para;</a></h2>
+<p><strong>Iceberg 是主线；Delta Lake 和 Apache Hudi 是两条同层对照。</strong> 三者都可以讨论版本化分析表，但组织状态的方式不同，适合用同一批事件、更新或历史查询来比较，而不是给功能打勾。</p>
+<ul>
+<li><strong>Apache Iceberg</strong> 通过原子切换 table metadata 的引用来发布新状态；在本书的 v2 基线里，<code>snapshot</code> 通过 manifest list 和 manifest 定位数据与 delete files。它适合用来拆解发布、文件筛选和 partition evolution。<a href="https://iceberg.apache.org/spec/#overview">Iceberg Table Spec：Overview</a> · <a href="https://iceberg.apache.org/spec/#optimistic-concurrency">Optimistic Concurrency</a></li>
+<li><strong>Delta Lake</strong> 把每次发布记为 transaction log 的一个新版本，记录逻辑上加入、移除的文件等变化；reader 可用 checkpoint 加后续 log 恢复表状态。用它对照同一个问题：读者如何确定应该读哪些文件，并且不必每次从头重放？<a href="https://github.com/delta-io/delta/blob/v3.3.2/PROTOCOL.md#overview">Delta Transaction Protocol（Delta Lake 3.3.2）：Overview</a></li>
+<li><strong>Apache Hudi</strong> 用 timeline 记录写入和 table service 的动作。对同一批订单更新，可以比较 Copy-on-Write 重写 base files，和 Merge-on-Read 把更新先写入 log、再由查询或后续 compaction 合并的代价。<a href="https://hudi.apache.org/docs/1.0.2/timeline/">Hudi 1.0.2：Timeline</a> · <a href="https://hudi.apache.org/docs/1.0.2/table_types/">Table &amp; Query Types</a></li>
+</ul>
+<p>以下是按问题选用的补充对照，不逐章并排介绍：</p>
+<ul>
+<li><strong><a href="https://paimon.apache.org/docs/1.2/primary-key-table/overview/">Apache Paimon 1.2</a></strong> 是同层的 key-centric 路线：在 primary-key table 的 bucket 内用 LSM tree 组织文件。在第 4、6 章对照「同一 key 的变化怎样合并、怎样判断顺序」。</li>
+<li><strong><a href="https://duckdb.org/2025/05/27/ducklake">DuckLake</a></strong> 把 table metadata 放进 SQL database，数据仍放在文件里。适合对照「由谁保存和提交表状态」。</li>
+<li><strong><a href="https://lance.org/format/">Lance</a></strong> 同时定义 file、table 和 index 等层次，强调高选择性读取和 index。它提示读者：以点取、向量检索为主时，设计重点不再是本书的范围扫描。</li>
+<li><strong><a href="https://xtable.apache.org/">Apache XTable</a></strong> 做的是格式之间的 metadata 转换，不是另一种表语义。能转换 metadata，不代表两边支持相同的写入或删除行为。</li>
+<li><strong><a href="https://fluss.apache.org/docs/streaming-lakehouse/overview/">Apache Fluss</a></strong> 是 streaming storage，不是 Iceberg 的同层替代。第 8 章用它区分实时层可见、lake 层已提交，以及跨层读取。</li>
+</ul>
+<p>Iceberg 以 <strong>format v2</strong> 解释基础机制，不把它当作最新版本；涉及具体 Spark 行为时先用 <strong>Iceberg 1.9.2</strong> 的文档作为锚点。Delta 的协议示例锚定 <strong>Delta Lake 3.3.2</strong>，Hudi 锚定 <strong>1.0.2</strong>。这些是解释基线，不是部署推荐；后文会在需要时注明 table feature、engine 和操作的适用条件。</p>
+<h2 id="全书总览">全书总览<a class="headerlink" href="#全书总览" title="Permanent link">&para;</a></h2>
+<h3 id="第一部分-从场景建立原理">第一部分 · 从场景建立原理<a class="headerlink" href="#第一部分-从场景建立原理" title="Permanent link">&para;</a></h3>
+<ol>
+<li><strong><a href="../01-%E6%96%87%E4%BB%B6%E4%B8%8E%E5%B7%B2%E5%8F%91%E5%B8%83%E7%89%88%E6%9C%AC/">文件、表与已发布版本</a></strong>（A、C）。从 100／110／120 的例子建立 file、metadata、<code>snapshot</code> 与 <code>commit</code> 的边界，对照 Iceberg 的 metadata 引用、Delta 的 log、Hudi 的 timeline。先只看一个 writer，不讨论冲突。</li>
+<li><strong><a href="../02-%E5%B9%B6%E5%8F%91%E5%86%99%E5%85%A5%E4%B8%8E%E5%86%B2%E7%AA%81%E9%AA%8C%E8%AF%81/">并发写入与冲突验证</a></strong>（A、B）。承接第 1 章的已发布版本，手推两个 writer 从相同版本开始：各追加一个文件与同时更新同一批文件，哪些条件允许重试，哪些必须重新计算？主比 Iceberg 和 Delta；声明各操作的验证范围，不把单表提交当作跨表事务。</li>
+<li><strong><a href="../03-%E6%89%AB%E6%8F%8F%E4%B8%8E%E6%BC%94%E8%BF%9B/">扫描规划、Partition 与 Schema Evolution</a></strong>（A、C）。承接第 1 章的 snapshot 文件集合，用一条小时范围查询看 metadata 如何排除文件；再用 Iceberg 的 partition spec 与 field ID 解释新旧布局如何共存、改列名时读者跟踪的是什么。对照 Delta 的文件统计与 column mapping，不先给出通用 partition 或文件大小建议。</li>
+<li><strong><a href="../04-%E6%9B%B4%E6%96%B0%E4%B8%8E%E5%88%A0%E9%99%A4%E7%9A%84%E7%89%A9%E7%90%86%E4%BB%A3%E4%BB%B7/">更新与删除的物理代价</a></strong>（B）。承接第 1–2 章的版本和发布机制，手推只更新一个文件中的一条订单：重写文件、记录删行、或保留更新日志，将代价分别转移给谁？主比 Iceberg v2 的 delete files、Hudi 的 CoW/MoR，并定位 Delta deletion vectors 的适用条件。先不规定哪条 CDC 记录应该胜出。</li>
+</ol>
+<h3 id="第二部分-回到场景做设计取舍">第二部分 · 回到场景，做设计取舍<a class="headerlink" href="#第二部分-回到场景做设计取舍" title="Permanent link">&para;</a></h3>
+<ol>
+<li><strong><a href="../05-%E9%AB%98%E9%A2%91Append%E4%B8%8E%E6%96%87%E4%BB%B6%E5%B8%83%E5%B1%80/">高频 Append 与文件布局</a></strong>（A）。用第 2–3 章解释提交与扫描成本；在同一输入速率和可见延迟目标下，比较提交批次、partition 粒度与异步 compaction。以 Iceberg 为主，参考 Delta 的文件布局维护；用发布延迟、文件数和扫描成本衡量，先不定全局清理周期。</li>
+<li><strong><a href="../06-CDC%E5%8E%BB%E9%87%8D%E9%A1%BA%E5%BA%8F%E4%B8%8E%E5%88%A0%E9%99%A4/">CDC 去重、顺序与删除</a></strong>（B）。结合第 2、4 章，以 <code>paid@12 → created@11 → paid@12 → delete@13 → paid@12</code> 验证更新策略。对照 Iceberg / Delta 的 <code>MERGE INTO</code> 与 Hudi 的 record merge，比较由 pipeline 保留顺序状态和由表侧规则合并的前提，特别是删除后如何记住 <code>revision</code> 以拒绝旧更新。表的原子性不替代源端重放约定；不展开通用流处理框架。</li>
+<li><strong><a href="../07-%E6%8A%A5%E8%A1%A8%E5%A4%8D%E7%AE%97%E4%B8%8E%E5%8E%86%E5%8F%B2%E4%BF%9D%E7%95%99/">报表复算、修正与历史保留</a></strong>（C）。用第 1、3 章区分读取版本、schema 和业务日期；先在历史版本复算 100，再在当前版本验证 95。对照 Iceberg 和 Delta 的 time travel 与保留边界，说明何时只修受影响的数据、何时另存归档；不把回滚整张表当成默认修法。</li>
+</ol>
+<h3 id="第三部分-从故障症状到恢复">第三部分 · 从故障症状到恢复<a class="headerlink" href="#第三部分-从故障症状到恢复" title="Permanent link">&para;</a></h3>
+<ol>
+<li><strong><a href="../08-%E5%B7%B2%E5%86%99%E5%85%A5%E4%BD%86%E6%9F%A5%E4%B8%8D%E5%88%B0/">已写入但查不到、重跑后重复</a></strong>（A、B）。结合第 2、6 章，从目标表版本和 <code>commit</code> 结果查起，再核对上游进度、源端顺序与 reader，区分未提交、读了旧版本、重复提交和 merge 规则不符。用 Iceberg / Delta 的提交历史和 Hudi 的 query type 作对照；先判断能否安全重放，再核对计数与订单状态。</li>
+<li><strong><a href="../09-%E6%9F%A5%E8%AF%A2%E5%8F%98%E6%85%A2/">返回行数没变，查询却慢了</a></strong>（A、B）。延续第 3–5 章，先拆分 planning 与 execution 时间，再查文件数、文件打开成本和 delete/log 合并量，区分小文件、筛选退化与合并积压。主比 Iceberg 的 metadata 观测与 Hudi 的 compaction；针对证据做小范围维护，同时复核同一逻辑输入下的结果和延迟。</li>
+<li><strong><a href="../10-%E5%8E%86%E5%8F%B2%E8%AF%BB%E4%B8%8D%E5%88%B0%E4%B8%8E%E6%96%87%E4%BB%B6%E7%BC%BA%E5%A4%B1/">历史版本读不到，清理后文件缺失</a></strong>（C）。延续第 7 章，从版本记录、文件引用和对象存储证据区分历史已过保留期、仍被引用的文件意外丢失，以及权限问题。对照 Iceberg 的 snapshot expiration / orphan cleanup 与 Delta 的 log retention / <code>VACUUM</code>。先暂停可能扩大影响的清理，再判断能否从副本或归档恢复；没有可用数据文件时，不承诺只靠版本号恢复。</li>
+</ol></div>
+            </div>
+        </div>
+
+        <footer class="col-md-12">
+            <hr>
+            <p>用<a href="https://www.mkdocs.org/">MkDocs</a>建立的文档。</p>
+        </footer>
+        <script src="../../js/bootstrap.bundle.min.js"></script>
+        <script>
+            var base_url = "../..",
+                shortcuts = {"help": 191, "next": 78, "previous": 80, "search": 83};
+        </script>
+        <script src="../../js/base.js"></script>
+        <script src="../../assets/mermaid.mjs" type="module"></script>
+        <script src="../../search/main.js"></script>
+
+        <div class="modal" id="mkdocs_search_modal" tabindex="-1" role="dialog" aria-labelledby="searchModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-lg">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h4 class="modal-title" id="searchModalLabel">搜索</h4>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="关闭"></button>
+            </div>
+            <div class="modal-body">
+                <p>从这里您可以搜索这些文档。在下面输入您需要搜索的内容。</p>
+                <form>
+                    <div class="form-group">
+                        <input type="search" class="form-control" placeholder="搜索..." id="mkdocs-search-query" title="在此输入搜索内容">
+                    </div>
+                </form>
+                <div id="mkdocs-search-results" data-no-results-text="没有搜索到结果"></div>
+            </div>
+            <div class="modal-footer">
+            </div>
+        </div>
+    </div>
+</div><div class="modal" id="mkdocs_keyboard_modal" tabindex="-1" role="dialog" aria-labelledby="keyboardModalLabel" aria-hidden="true">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h4 class="modal-title" id="keyboardModalLabel">键盘热键</h4>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="关闭"></button>
+            </div>
+            <div class="modal-body">
+              <table class="table">
+                <thead>
+                  <tr>
+                    <th style="width: 20%;">键</th>
+                    <th>动作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td class="help shortcut"><kbd>?</kbd></td>
+                    <td>打开这个帮助</td>
+                  </tr>
+                  <tr>
+                    <td class="next shortcut"><kbd>n</kbd></td>
+                    <td>下一页面</td>
+                  </tr>
+                  <tr>
+                    <td class="prev shortcut"><kbd>p</kbd></td>
+                    <td>上一页面</td>
+                  </tr>
+                  <tr>
+                    <td class="search shortcut"><kbd>s</kbd></td>
+                    <td>搜索</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="modal-footer">
+            </div>
+        </div>
+    </div>
+</div>
+
+    </body>
+</html>

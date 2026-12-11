@@ -59,6 +59,10 @@
             
             <li class="nav-item" data-bs-level="1"><a href="#第-3-章结果时机" class="nav-link">第 3 章｜结果时机</a>
               <ul class="nav flex-column">
+            <li class="nav-item" data-bs-level="2"><a href="#贯穿例子一笔-1002-的支付在-1007-到达" class="nav-link">贯穿例子：一笔 10:02 的支付在 10:07 到达</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
             <li class="nav-item" data-bs-level="2"><a href="#31-event-timeprocessing-time-与-arrival-time" class="nav-link">3.1 Event Time、Processing Time 与 Arrival Time</a>
               <ul class="nav flex-column">
               </ul>
@@ -67,11 +71,19 @@
               <ul class="nav flex-column">
               </ul>
             </li>
-            <li class="nav-item" data-bs-level="2"><a href="#33-提前发布迟到修正与定稿" class="nav-link">3.3 提前发布、迟到修正与定稿</a>
+            <li class="nav-item" data-bs-level="2"><a href="#33-并行输入的进度" class="nav-link">3.3 并行输入的进度</a>
               <ul class="nav flex-column">
               </ul>
             </li>
-            <li class="nav-item" data-bs-level="2"><a href="#34-实现细节watermark-推进与结果交付" class="nav-link">3.4 实现细节：Watermark 推进与结果交付</a>
+            <li class="nav-item" data-bs-level="2"><a href="#34-提前发布迟到修正与定稿" class="nav-link">3.4 提前发布、迟到修正与定稿</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#小结" class="nav-link">小结</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#35-实现细节watermark-推进与结果交付" class="nav-link">3.5 实现细节：Watermark 推进与结果交付</a>
               <ul class="nav flex-column">
               </ul>
             </li>
@@ -83,43 +95,160 @@
                     <div class="col-md-9" role="main">
 
 <h1 id="第-3-章结果时机">第 3 章｜结果时机<a class="headerlink" href="#第-3-章结果时机" title="Permanent link">&para;</a></h1>
-<p>10:05，华东区看板显示了 42 笔支付。10:07，窗口算子收到一笔此前未计入的华东区支付，它发生在 10:02。看板统计的是每个区域每五分钟发生的支付笔数，window 左闭右开，所以这笔支付属于 <strong>[10:00, 10:05)</strong>，不属于 [10:05, 10:10)。至于 42 能不能改成 43，要看作业是否仍接收这笔记录，以及已发布的结果能不能更新。</p>
+<p>看板统计每个区域每五分钟发生的支付笔数。窗口的时间过了，数字就该出来；可总有支付晚到。如果一到点就定稿，晚到的会被漏掉；如果一直等，又永远出不了定稿。本章要回答：<strong>一条记录属于哪个窗口？引擎凭什么判断「可以出数了」？出了数以后，晚到的记录还能不能改它？</strong></p>
+<p><strong>本章结论</strong></p>
+<ul>
+<li><strong>Event Time 决定记录归属，不决定何时出数。</strong> 按 Processing Time 分窗，积压和重放都会改变归属。（3.1）</li>
+<li><strong>Watermark 是 Event Time 的进度估计，不证明更早的事件不会再来。</strong> 记录的时间戳落后于 Watermark，不等于它所属的 window 已经关闭。（3.2）</li>
+<li><strong>多路输入的进度由最慢的一路决定。</strong> 若进度依赖新事件，没有新数据时墙钟走多远都推不动它。（3.3）</li>
+<li><strong>发布、停止接收、清理 state 是三个边界，不必在同一时刻发生。</strong> 早发布要求下游能识别修正，晚关闭要多留 state。（3.4）</li>
+</ul>
+<p><strong>前提与用词</strong></p>
+<ul>
+<li><strong>窗口</strong>：五分钟 window，左闭右开。</li>
+<li><strong>关闭</strong>：本章专指不再接收该 window 的输入；窗末的首次触发不一律叫关闭。</li>
+<li><strong>定稿</strong>：按线上接收规则不再修正，不意味着业务上已经收齐。</li>
+</ul>
+<h2 id="贯穿例子一笔-1002-的支付在-1007-到达">贯穿例子：一笔 10:02 的支付在 10:07 到达<a class="headerlink" href="#贯穿例子一笔-1002-的支付在-1007-到达" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>墙钟时刻</th>
+<th>发生了什么</th>
+<th>看板</th>
+<th>暴露的问题</th>
+<th>见</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>10:05</td>
+<td><code>[10:00, 10:05)</code> 首次发布</td>
+<td>42（暂估）</td>
+<td>这时能出数吗？</td>
+<td>3.4</td>
+</tr>
+<tr>
+<td>10:07</td>
+<td>窗口算子收到一笔 10:02 发生的华东区支付；Watermark 为 10:04</td>
+<td>42</td>
+<td>它属于哪个窗口？还收不收？</td>
+<td>3.1、3.2</td>
+</tr>
+<tr>
+<td>之后</td>
+<td>若仍接收，计入后得到 43</td>
+<td>43 或仍为 42</td>
+<td>下游怎样替换 42？</td>
+<td>3.4</td>
+</tr>
+<tr>
+<td>Watermark 到 10:08</td>
+<td>按约定关闭该窗口</td>
+<td>定稿</td>
+<td>关闭以后再来的怎么办？</td>
+<td>3.4</td>
+</tr>
+</tbody>
+</table>
+<p>下图把一个 window 的生命周期拆成三个边界。读图时注意：三者之间的间隔都可以按需要调整。</p>
+<div class="mermaid">flowchart LR
+  A["窗末首次发布&lt;br/&gt;42（暂估）"] --&gt; B["接收期&lt;br/&gt;晚到的支付仍可计入 → 43"]
+  B --&gt; C["关闭&lt;br/&gt;不再接收"]
+  C --&gt; D["清理 state"]</div>
 <h2 id="31-event-timeprocessing-time-与-arrival-time">3.1 Event Time、Processing Time 与 Arrival Time<a class="headerlink" href="#31-event-timeprocessing-time-与-arrival-time" title="Permanent link">&para;</a></h2>
+<p><strong>按哪种时间分窗，决定了窗口回答的是什么问题。</strong></p>
 <ul>
-<li><strong>Event Time</strong> 是事件所代表的业务时间。对这笔支付，取支付发生时间 10:02。按 Event Time 分 window，回答的是「这五分钟发生了多少笔」。只要时间戳和分窗规则不变，重放不会改变归属；能否计入仍取决于迟到规则。</li>
-<li><strong>Processing Time</strong> 是算子执行时所用的本地墙钟时间。按它分 window，回答的是「这五分钟处理了多少笔」。积压或重放都可能改变归属。</li>
-<li><strong>Arrival Time</strong> 是记录到达某个观测点的时间。这里 10:07 指到达窗口算子，不是写入消息队列的时间。如果算子收到记录后还要排队，实际处理时间可以更晚。比较 Arrival Time 时要标明观测点，否则无法分辨延迟发生在哪一段。</li>
+<li><strong>Event Time</strong>：事件所代表的业务时间，对这笔支付是支付发生时间 10:02。</li>
+<li>回答「这五分钟发生了多少笔」。</li>
+<li>时间戳和分窗规则不变，重放就不会改变归属；但能否计入，仍取决于迟到规则。</li>
+<li><strong>Processing Time</strong>：算子执行时的本地墙钟时间。</li>
+<li>回答「这五分钟处理了多少笔」。</li>
+<li>积压或重放都可能改变归属。</li>
+<li><strong>Arrival Time</strong>：记录到达某个观测点的时间。</li>
+<li>本例的 10:07 指到达窗口算子，不是写入消息队列的时间。算子收到后还要排队的话，实际处理时间可以更晚。</li>
+<li>比较 Arrival Time 时要标明观测点，否则分不清延迟发生在哪一段。</li>
 </ul>
-<p>Event Time 决定记录归属，不决定何时出数。墙钟一到 10:05 就停止接收，统计会漏掉晚到的支付；无限期等待，又没有可执行的定稿条件。</p>
+<p>窗口左闭右开，所以这笔 10:02 的支付属于 <code>[10:00, 10:05)</code>，不属于 <code>[10:05, 10:10)</code>。</p>
+<p><strong>Event Time 决定记录归属，不决定何时出数。</strong> 墙钟一到 10:05 就停止接收，会漏掉晚到的支付；无限期等待，又没有可执行的定稿条件。下一节的 Watermark 就是用来给出这个条件的。</p>
 <h2 id="32-watermark-与-window-的接收边界">3.2 Watermark 与 Window 的接收边界<a class="headerlink" href="#32-watermark-与-window-的接收边界" title="Permanent link">&para;</a></h2>
-<p><strong>Watermark</strong> 是 Event Time 的进度信号。算子可以据此触发输出或清理 state。若进度来自对乱序程度的估计，Watermark 越过某个时刻，只表示系统可以按约定向前计算，不证明更早的事件不会再来。</p>
-<p>设只有一路输入，用「已观察到的最大 Event Time 减 2 分钟」估计进度。最大值已到 10:06，窗口算子采用的 Watermark 是 10:04。此时，这笔支付的 Event Time 10:02 早于 Watermark，但它所属 window 的结束边界 10:05 晚于 Watermark。<strong>记录的时间戳落后于进度，不等于所属 window 已经关闭。</strong> 有的算子按记录时间戳过滤，有的按 window 的保留期限判断；后者不能推广成所有算子的规则。</p>
-<p>并行输入还要合并进度。若两路都可能送来同一 window 的支付，各自的 Watermark 是 10:06 和 10:04，那么取最小值会让合并后的进度停在 10:04，给慢侧留出机会。若进度依赖新事件，两路都没有足够新的 Event Time 时，墙钟走到 10:10 也未必能推进它。</p>
-<h2 id="33-提前发布迟到修正与定稿">3.3 提前发布、迟到修正与定稿<a class="headerlink" href="#33-提前发布迟到修正与定稿" title="Permanent link">&para;</a></h2>
-<p><strong>发布、停止接收和清理 state 是三个边界，不一定发生在同一时刻。</strong> 提前发布指还没满足定稿条件就给出暂估值；迟到修正要求算子仍能接收记录，且下游能替换旧结果。本章把「关闭」用于不再接收该 window 的输入，不把窗末的首次触发一律叫作关闭。</p>
+<p><strong>Watermark 是 Event Time 的进度信号</strong>，算子据此触发输出或清理 state。如果进度来自对乱序程度的估计，Watermark 越过某个时刻，只表示系统可以按约定向前计算，不证明更早的事件不会再来。</p>
+<p>回到例子：只有一路输入，用「已观察到的最大 Event Time 减 2 分钟」估计进度。最大值已到 10:06，窗口算子采用的 Watermark 是 10:04。</p>
 <ul>
-<li><strong>提前发布并修正。</strong> 在本章开头的看板里，墙钟 10:05 发布暂估值 42。假设按 window 的保留期限接收记录，约定 Watermark 到 10:08 才关闭；若处理那笔 10:02 的支付时 Watermark 仍是 10:04，就得到 <strong>42 + 1 = 43</strong>。下游按「区域 + window」覆盖旧值，不能把 42 和 43 相加。</li>
-<li><strong>关闭后再发布。</strong> 若下游只能追加整行定稿结果，就等关闭再发。若那笔支付到达前已关闭，线上仍是 42；可以另留记录给离线对账。这里的「定稿」只意味着按线上接收规则不再修正，不意味着业务上已经收齐。</li>
+<li><strong>记录时间戳</strong>：10:02，早于 Watermark。</li>
+<li><strong>所属 window 的结束边界</strong>：10:05，晚于 Watermark。</li>
 </ul>
-<p>早发布缩短首个数字的等待，但下游要能识别修正。延后关闭给更多晚到记录留出机会，也通常意味着保留更多 state。若业务要求在固定墙钟时刻定稿，就要另定超时和对账规则，不能指望 Watermark 准时到达。按账户的风险告警也可能需要早发，但已经送达的通知不能像看板数字一样覆盖。</p>
-<p><a href="https://beam.apache.org/documentation/programming-guide/#window-accumulation-modes">Apache Beam 的编程模型</a>把触发时机和每次输出包含哪些输入分开：累计模式第二次可以输出 43，丢弃上一轮已输出输入的模式则可以只输出本轮新增的计数 1。下游分别做覆盖和累加。这是结果表达上的选择，不是对某个 runner 的时效保证。</p>
-<h2 id="34-实现细节watermark-推进与结果交付">3.4 实现细节：Watermark 推进与结果交付<a class="headerlink" href="#34-实现细节watermark-推进与结果交付" title="Permanent link">&para;</a></h2>
-<h3 id="341-flink-23-的多输入进度与-idle-source">3.4.1 Flink 2.3 的多输入进度与 Idle Source<a class="headerlink" href="#341-flink-23-的多输入进度与-idle-source" title="Permanent link">&para;</a></h3>
-<p><a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/concepts/time/#watermarks-in-parallel-streams">Flink 的并行 Watermark 文档</a>说明，多输入算子用输入进度的最小值推进 Event Time。快侧到 10:06，慢侧停在 10:04，算子就不能只凭快侧的进度触发 10:05 的窗末计算。</p>
-<p><a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/dev/datastream/event-time/generating_watermarks/#dealing-with-idle-sources">Idle source 文档</a>另有一条规则：配置空闲检测后，长期无记录的一路可以标记为 idle，暂时不参与取最小值。若其余输入都已到 10:06，算子便可以向前推进。<strong>静默不等于输入已完成。</strong> 该路恢复后仍可能发来 10:02 的支付，已推进的 Watermark 不会倒退，记录能否计入由当前的 window 接收规则决定。</p>
-<h3 id="342-flink-23-的窗末触发与-allowed-lateness">3.4.2 Flink 2.3 的窗末触发与 Allowed Lateness<a class="headerlink" href="#342-flink-23-的窗末触发与-allowed-lateness" title="Permanent link">&para;</a></h3>
-<p>在 Flink DataStream 的 Event Time window 中，默认 <code>EventTimeTrigger</code> 在 Watermark 到达 window 最后一个可包含的时间戳时触发窗末计算；左闭右开、毫秒精度下，该时间戳是<a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/dev/datastream/operators/windows/#working-with-window-results">结束边界减 1 毫秒</a>。若要在这之前给看板发布 42，需要另设提前触发规则。</p>
-<p><a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/dev/datastream/operators/windows/#allowed-lateness">Allowed lateness</a> 控制窗末触发后还能保留 state、接收记录多久，默认是 0。若 Watermark 到 10:06 前已触发并输出 42，设为 3 分钟时，那笔 10:02 的支付仍可计入，<code>EventTimeTrigger</code> 可以再次触发并输出 43；保留期满则清掉 state。这里延长的是窗末后的接收期限，不是把首次触发推迟 3 分钟。</p>
-<h3 id="343-spark-structured-streaming-402-的-micro-batch-与-output-mode">3.4.3 Spark Structured Streaming 4.0.2 的 Micro-Batch 与 Output Mode<a class="headerlink" href="#343-spark-structured-streaming-402-的-micro-batch-与-output-mode" title="Permanent link">&para;</a></h3>
-<p>这里限定为<a href="https://spark.apache.org/docs/4.0.2/streaming/index.html">默认的 micro-batch</a>，不是 Spark Structured Streaming 的唯一执行模式。对单路 Event Time window 聚合，<a href="https://spark.apache.org/docs/4.0.2/streaming/apis-on-dataframes-and-datasets.html#handling-late-data-and-watermarking">文档</a>把 Watermark 的计算写作「已观察到的最大 Event Time 减去配置的 delay」：本批看到的新最大值用于推进后续批次采用的 Watermark，不是在批内每来一行就立刻据此关闭 window。假设 delay 为 2 分钟，某批把已见最大值从 10:06 提高到 10:08，后续批次采用的 Watermark 就可以从 10:04 推进到 10:06。墙钟过了 2 分钟并不产生同样的效果。</p>
+<p><strong>记录的时间戳落后于进度，不等于所属 window 已经关闭。</strong> 不同算子的判断依据不同：</p>
 <ul>
-<li><strong>Update</strong>：批次输出有变化的 window 行；若迟到数据仍被接纳，可从 42 更新到 43。需要下游能够按同一组聚合键应用更新。</li>
-<li><strong>Append</strong>：对符合 Watermark 条件的 window 聚合，不先输出 42 再修正；等批次采用的 Watermark 越过窗末、使该行定稿后才追加。Watermark 到 10:06 的批次可以定稿 [10:00, 10:05)；发出 42 还是 43，取决于那笔支付此前是否已计入。</li>
+<li><strong>按记录时间戳过滤</strong>：这笔支付会被丢弃。</li>
+<li><strong>按 window 的保留期限判断</strong>：window 还没关闭，这笔支付可以计入。</li>
 </ul>
-<p>Spark 对多路分别设有 Watermark 的输入默认取最小值作为全局 Watermark；可改用最大值，让进度跟随快侧，代价是可能丢弃更多慢侧记录。这是<a href="https://spark.apache.org/docs/4.0.2/streaming/apis-on-dataframes-and-datasets.html#policy-for-handling-multiple-watermarks">全局进度策略</a>，并不是 Flink 的空闲检测。</p>
-<h3 id="344-risingwave-的-emit-on-update-与-emit-on-window-close">3.4.4 RisingWave 的 Emit on Update 与 Emit on Window Close<a class="headerlink" href="#344-risingwave-的-emit-on-update-与-emit-on-window-close" title="Permanent link">&para;</a></h3>
-<p><a href="https://docs.risingwave.com/processing/emit-on-window-close">RisingWave 的公开文档</a>说明，window 聚合默认 <strong>emit on update</strong>，物化视图可以在 window 关闭前提供暂估结果。对文档中的 <code>TUMBLE</code> 聚合，选用 <code>EMIT ON WINDOW CLOSE</code> 则需要在 source 定义用于关闭该 window 的 Watermark；在该 Watermark 越过 <code>window_end</code> 前，不发布中间结果。按文档的版本说明，同时按 <code>window_start</code> 和 <code>window_end</code> 分组的这种写法从 v2.3 起支持。</p>
-<p>关窗输出也不等于「未关窗就照单全收」。按 <a href="https://docs.risingwave.com/processing/watermarks">RisingWave 的 Watermark 文档</a>所述，早于当前 Watermark 的迟到记录不参与其 window 计算。所以若按该规则计算，10:02 的支付在 Watermark 已是 10:04 时到达，即使 10:05 的 window 尚未关闭，也不会把计数改成 43。这和只用 window 保留期限作接收边界的做法不同。</p>
+<p>后一种只是部分算子的规则，不能推广到所有算子。实现细节里的 Flink 和 RisingWave 正好分属两种。</p>
+<h2 id="33-并行输入的进度">3.3 并行输入的进度<a class="headerlink" href="#33-并行输入的进度" title="Permanent link">&para;</a></h2>
+<p><strong>多路输入可能送来同一 window 的记录时，合并后的进度取各路的最小值。</strong> 若两路的 Watermark 分别是 10:06 和 10:04，合并后的进度停在 10:04，给慢的一路留出机会。</p>
+<p><strong>若进度依赖新事件，没有新数据就推不动。</strong> 两路都没有足够新的 Event Time 时，即使墙钟走到 10:10，Watermark 也未必前进。空闲输入的处理见实现细节 3.5.1。</p>
+<h2 id="34-提前发布迟到修正与定稿">3.4 提前发布、迟到修正与定稿<a class="headerlink" href="#34-提前发布迟到修正与定稿" title="Permanent link">&para;</a></h2>
+<p><strong>发布、停止接收和清理 state 是三个边界，不一定同时发生。</strong></p>
+<ul>
+<li><strong>提前发布</strong>：还没满足定稿条件，就给出暂估值。</li>
+<li><strong>迟到修正</strong>：算子仍能接收记录，下游也能替换旧结果。</li>
+</ul>
+<p>两种常见组合：</p>
+<ul>
+<li><strong>提前发布并修正</strong>：墙钟 10:05 发布暂估值 42。约定按 window 的保留期限接收，Watermark 到 10:08 才关闭。处理那笔 10:02 的支付时 Watermark 仍是 10:04，于是得到 <strong>42 + 1 = 43</strong>。</li>
+<li>下游按「区域 + window」覆盖旧值，不能把 42 和 43 相加。</li>
+<li><strong>关闭后再发布</strong>：下游只能追加整行定稿结果时，就等关闭再发。</li>
+<li>若那笔支付到达前窗口已关闭，线上仍是 42；可以另留记录供离线对账。</li>
+</ul>
+<p><strong>每个选择都有代价。</strong></p>
+<ul>
+<li><strong>早发布</strong>：缩短首个数字的等待，但下游要能识别修正。</li>
+<li><strong>延后关闭</strong>：给晚到记录更多机会，但通常要保留更多 state。</li>
+<li><strong>固定墙钟时刻定稿</strong>：要另定超时和对账规则，不能指望 Watermark 准时到达。</li>
+<li><strong>告警</strong>：按账户的风险告警也可能需要早发，但已经送达的通知不能像看板数字一样覆盖（见<a href="../09-%E5%AE%9E%E6%97%B6%E5%91%8A%E8%AD%A6/">第 9 章</a>）。</li>
+</ul>
+<p><strong>可作为对照</strong>：<a href="https://beam.apache.org/documentation/programming-guide/#window-accumulation-modes">Apache Beam 的编程模型</a>把「何时触发」和「每次输出包含哪些输入」分开。累计模式第二次输出 43；丢弃模式只输出本轮新增的计数 1。下游分别做覆盖和累加。这是结果表达方式的选择，不是对某个 runner 的时效保证。</p>
+<h2 id="小结">小结<a class="headerlink" href="#小结" title="Permanent link">&para;</a></h2>
+<p>回到开头的问题：</p>
+<ul>
+<li><strong>一条记录属于哪个窗口</strong>：由 Event Time 和分窗规则决定，与它何时到达无关（3.1）。</li>
+<li><strong>凭什么判断可以出数</strong>：靠 Watermark 这个进度估计。它可能落后，也可能被最慢的一路或静默的输入拖住（3.2、3.3）。</li>
+<li><strong>出数之后还能不能改</strong>：看三个边界怎么安排。窗口仍在接收、下游能覆盖旧值，就可以修正；关闭之后再来的只能进对账（3.4）。</li>
+</ul>
+<p>回到例子：10:02 的支付属于 <code>[10:00, 10:05)</code>。它在 10:07 到达时 Watermark 只有 10:04，按保留期限判断窗口仍开放，所以 42 被改成 43；若按记录时间戳过滤，它就会被丢弃。</p>
+<p>本章讨论的是「何时出数」。下一章换一个角度：上游来得比下游处理得快时，积压会停在哪里？</p>
+<h2 id="35-实现细节watermark-推进与结果交付">3.5 实现细节：Watermark 推进与结果交付<a class="headerlink" href="#35-实现细节watermark-推进与结果交付" title="Permanent link">&para;</a></h2>
+<h3 id="351-flink-23-的多输入进度与-idle-source">3.5.1 Flink 2.3 的多输入进度与 Idle Source<a class="headerlink" href="#351-flink-23-的多输入进度与-idle-source" title="Permanent link">&para;</a></h3>
+<p><strong>多输入算子用各路输入进度的最小值推进 Event Time</strong>（见 <a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/concepts/time/#watermarks-in-parallel-streams">Flink 的并行 Watermark 文档</a>）。快侧到 10:06、慢侧停在 10:04 时，算子不能只凭快侧触发 10:05 的窗末计算。</p>
+<p><a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/dev/datastream/event-time/generating_watermarks/#dealing-with-idle-sources">Idle source 文档</a>另有一条规则：配置空闲检测后，长期没有记录的一路可以标记为 idle，暂时不参与取最小值。其余输入都已到 10:06 时，算子便可以向前推进。</p>
+<p><strong>静默不等于输入已完成。</strong> 该路恢复后仍可能发来 10:02 的支付。已推进的 Watermark 不会倒退，这条记录能否计入，由当前的 window 接收规则决定。</p>
+<h3 id="352-flink-23-的窗末触发与-allowed-lateness">3.5.2 Flink 2.3 的窗末触发与 Allowed Lateness<a class="headerlink" href="#352-flink-23-的窗末触发与-allowed-lateness" title="Permanent link">&para;</a></h3>
+<p><strong>默认 <code>EventTimeTrigger</code> 在 Watermark 到达 window 最后一个可包含的时间戳时触发窗末计算。</strong> 左闭右开、毫秒精度下，该时间戳是<a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/dev/datastream/operators/windows/#working-with-window-results">结束边界减 1 毫秒</a>。要在这之前给看板发布 42，需要另设提前触发规则。</p>
+<p><strong><a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/dev/datastream/operators/windows/#allowed-lateness">Allowed lateness</a> 控制窗末触发后还能保留 state、接收记录多久，默认为 0。</strong></p>
+<ul>
+<li><strong>例子</strong>：Watermark 到 10:06 前已触发并输出 42。若设为 3 分钟，那笔 10:02 的支付仍可计入，<code>EventTimeTrigger</code> 再次触发并输出 43；保留期满后清掉 state。</li>
+<li><strong>含义</strong>：延长的是窗末之后的接收期限，不是把首次触发推迟 3 分钟。</li>
+</ul>
+<h3 id="353-spark-structured-streaming-402-的-micro-batch-与-output-mode">3.5.3 Spark Structured Streaming 4.0.2 的 Micro-batch 与 Output Mode<a class="headerlink" href="#353-spark-structured-streaming-402-的-micro-batch-与-output-mode" title="Permanent link">&para;</a></h3>
+<p><strong>这里限定为<a href="https://spark.apache.org/docs/4.0.2/streaming/index.html">默认的 micro-batch</a>，它不是唯一的执行模式。</strong></p>
+<p><strong>Watermark 在批次之间推进，不在批内逐行推进。</strong> 对单路 Event Time window 聚合，<a href="https://spark.apache.org/docs/4.0.2/streaming/apis-on-dataframes-and-datasets.html#handling-late-data-and-watermarking">文档</a>把 Watermark 写作「已观察到的最大 Event Time 减去配置的 delay」。本批看到的新最大值，用于推进后续批次采用的 Watermark。</p>
+<ul>
+<li><strong>例子</strong>：delay 为 2 分钟，某批把已见最大值从 10:06 提高到 10:08，后续批次的 Watermark 就从 10:04 推进到 10:06。</li>
+<li><strong>墙钟不起作用</strong>：墙钟过了 2 分钟，不会产生同样的效果。</li>
+</ul>
+<p><strong>Output Mode 决定是否先出暂估值：</strong></p>
+<ul>
+<li><strong>Update</strong>：批次输出有变化的 window 行。迟到数据仍被接纳时，可以从 42 更新到 43。下游要能按同一组聚合键应用更新。</li>
+<li><strong>Append</strong>：不先输出 42 再修正，等批次采用的 Watermark 越过窗末、该行定稿后才追加。Watermark 到 10:06 的批次可以定稿 <code>[10:00, 10:05)</code>；发出 42 还是 43，取决于那笔支付此前是否已经计入。</li>
+</ul>
+<p><strong>多路输入的<a href="https://spark.apache.org/docs/4.0.2/streaming/apis-on-dataframes-and-datasets.html#policy-for-handling-multiple-watermarks">全局进度策略</a>：</strong> 默认取各路 Watermark 的最小值。也可以改用最大值，让进度跟随快侧，代价是可能丢弃更多慢侧记录。这不是 Flink 那样的空闲检测。</p>
+<h3 id="354-risingwave-的-emit-on-update-与-emit-on-window-close">3.5.4 RisingWave 的 Emit on Update 与 Emit on Window Close<a class="headerlink" href="#354-risingwave-的-emit-on-update-与-emit-on-window-close" title="Permanent link">&para;</a></h3>
+<p><strong><a href="https://docs.risingwave.com/processing/emit-on-window-close">RisingWave 的公开文档</a>说明，window 聚合默认 emit on update。</strong> 物化视图可以在 window 关闭前提供暂估结果。</p>
+<ul>
+<li><strong><code>EMIT ON WINDOW CLOSE</code></strong>：对文档中的 <code>TUMBLE</code> 聚合，需要在 source 上定义用于关闭 window 的 Watermark；在该 Watermark 越过 <code>window_end</code> 之前，不发布中间结果。</li>
+<li><strong>版本</strong>：按文档的版本说明，同时按 <code>window_start</code> 和 <code>window_end</code> 分组的写法从 v2.3 起支持。</li>
+</ul>
+<p><strong>未关窗也不等于照单全收。</strong> 按 <a href="https://docs.risingwave.com/processing/watermarks">RisingWave 的 Watermark 文档</a>，早于当前 Watermark 的迟到记录不参与其 window 计算。按这条规则，10:02 的支付在 Watermark 已是 10:04 时到达，即使 10:05 的 window 尚未关闭，计数也不会变成 43。这和只按 window 保留期限判断接收的做法不同。</p>
 <p><a href="../00-%E5%BA%8F%E7%AB%A0/#全书总览">全书总览</a> · <a href="../02-%E7%8A%B6%E6%80%81%E5%BD%92%E5%B1%9E%E4%B8%8E%E6%95%B0%E6%8D%AE%E4%BA%A4%E6%8D%A2/">上一章：状态归属与数据交换</a> · <a href="../04-%E8%83%8C%E5%8E%8B%E4%B8%8E%E6%B5%81%E9%87%8F%E6%8E%A7%E5%88%B6/">下一章：背压与流量控制</a></p></div>
             </div>
         </div>

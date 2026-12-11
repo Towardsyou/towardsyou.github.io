@@ -59,19 +59,31 @@
             
             <li class="nav-item" data-bs-level="1"><a href="#第-11-章结果变慢或停更" class="nav-link">第 11 章｜结果变慢或停更</a>
               <ul class="nav flex-column">
-            <li class="nav-item" data-bs-level="2"><a href="#111-进度分段与判别证据" class="nav-link">11.1 进度分段与判别证据</a>
+            <li class="nav-item" data-bs-level="2"><a href="#贯穿例子华东看板停在-1005" class="nav-link">贯穿例子：华东看板停在 10:05</a>
               <ul class="nav flex-column">
               </ul>
             </li>
-            <li class="nav-item" data-bs-level="2"><a href="#112-限流后的积压与证据顺序" class="nav-link">11.2 限流后的积压与证据顺序</a>
+            <li class="nav-item" data-bs-level="2"><a href="#111-确认症状与范围" class="nav-link">11.1 确认症状与范围</a>
               <ul class="nav flex-column">
               </ul>
             </li>
-            <li class="nav-item" data-bs-level="2"><a href="#113-引擎的进度观测边界" class="nav-link">11.3 引擎的进度观测边界</a>
+            <li class="nav-item" data-bs-level="2"><a href="#112-进度分段与判别证据" class="nav-link">11.2 进度分段与判别证据</a>
               <ul class="nav flex-column">
               </ul>
             </li>
-            <li class="nav-item" data-bs-level="2"><a href="#114-止损与恢复验收" class="nav-link">11.4 止损与恢复验收</a>
+            <li class="nav-item" data-bs-level="2"><a href="#113-限流后的积压与证据顺序" class="nav-link">11.3 限流后的积压与证据顺序</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#114-引擎的进度观测边界" class="nav-link">11.4 引擎的进度观测边界</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#115-止损与恢复验收" class="nav-link">11.5 止损与恢复验收</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#小结" class="nav-link">小结</a>
               <ul class="nav flex-column">
               </ul>
             </li>
@@ -83,37 +95,166 @@
                     <div class="col-md-9" role="main">
 
 <h1 id="第-11-章结果变慢或停更">第 11 章｜结果变慢或停更<a class="headerlink" href="#第-11-章结果变慢或停更" title="Permanent link">&para;</a></h1>
-<p>10:10，华东支付看板仍显示 10:00–10:05 的数字，下一格是空的，job 却还在运行。是没有新支付，还是有支付但结果没送到？先固定调查时段 <strong>10:05–10:15</strong>：同时记下支付的 event time、进入消息队列的时间和结果首次可见的时间。用支付 ID 从交易记录追到消息的 partition 和 offset，比如账户 A 在 partition 3，账户 B 在 partition 6；再对照这两个账户的风险告警与其他区域的看板。只坏一个账户、一个 partition，和所有区域一起停，排查范围不同。业务键在计算中还可能重新分组，不能把 source partition 当成下游的分组。</p>
-<p>先查目标端的实际结果，再查页面：窗口行<strong>完全没出现</strong>，还是<strong>晚于约定才出现</strong>？已有行数值不变不代表停更，空行也不等于零笔。核对该窗口是否已有符合规则的支付、输出是持续更新还是等窗口关闭，以及直接查询是否比页面更新。对告警，核对的是应发的那条通知是否送达，不是作业有没有处理记录。</p>
-<h2 id="111-进度分段与判别证据">11.1 进度分段与判别证据<a class="headerlink" href="#111-进度分段与判别证据" title="Permanent link">&para;</a></h2>
-<p>沿同一批业务数据追四个边界：<strong>已生产 → 已读和已处理 → 按规则可以输出 → 已提交并被读到</strong>。按相同时间粒度采样，和正常时段对照；一个边界率先落后，决定先去哪里找证据。</p>
+<p>10:10，华东支付看板仍显示 10:00–10:05 的数字，下一格是空的，job 却还在运行。可能根本没有新支付，也可能有支付但结果没送到。本章要回答：<strong>怎样确认这是不是故障？卡在链路的哪一段？怎样止损，又怎样确认真的恢复了？</strong></p>
+<p><strong>本章结论</strong></p>
+<ul>
+<li><strong>先确认症状和范围，再查作业。</strong> 窗口行是完全没出现还是晚出现，坏的是一个账户、一个 partition 还是全部区域，排查方向各不相同。（11.1）</li>
+<li><strong>沿四个进度边界找率先落后的那一段：</strong> 已生产 → 已读并处理 → 按规则可以输出 → 已提交并被读到。五类原因分布在这几段上。（11.2）</li>
+<li><strong>指标变化的先后顺序只能用来提出假设。</strong> 要用同一批写入的请求标识核对目标端日志、重试和队列，才能确认谁拖住了谁。（11.3）</li>
+<li><strong>引擎的进度指标都不报告外部结果是否已经可读。</strong>（11.4）</li>
+<li><strong>恢复要验三件事：</strong> 积压在净下降，最新结果回到约定延迟，故障时段的旧结果对账无误。（11.5）</li>
+</ul>
+<h2 id="贯穿例子华东看板停在-1005">贯穿例子：华东看板停在 10:05<a class="headerlink" href="#贯穿例子华东看板停在-1005" title="Permanent link">&para;</a></h2>
+<p>固定调查时段 <strong>10:05–10:15</strong>，对每笔支付记下三个时间：event time、进入消息队列的时间、结果首次可见的时间。</p>
+<ul>
+<li><strong>追到 partition</strong>：用支付 ID 从交易记录追到消息的 partition 和 offset，比如账户 A 在 partition 3，账户 B 在 partition 6。</li>
+<li><strong>横向对照</strong>：再对照这两个账户的风险告警，以及其他区域的看板。</li>
+</ul>
+<p>本章后面会用到这个例子的诊断结果：10:06 起目标端限流，sink 重试，积压逐步推回 source（11.3）。</p>
+<p>下图是排查时要逐段核对的四个进度边界。每条边上标的是那一段可能出现的原因，编号对应 11.2 的列表。</p>
+<div class="mermaid">flowchart LR
+  P["已生产"] -- "① 无新增&lt;br/&gt;② backlog 或热点" --&gt; R["已读并处理"]
+  R -- "③ 处理跟不上&lt;br/&gt;④ Watermark 停住" --&gt; O["按规则可以输出"]
+  O -- "⑤ Sink 或读取刷新慢" --&gt; V["已提交并被读到"]</div>
+<h2 id="111-确认症状与范围">11.1 确认症状与范围<a class="headerlink" href="#111-确认症状与范围" title="Permanent link">&para;</a></h2>
+<p><strong>先查目标端的实际结果，再查页面。</strong></p>
+<ul>
+<li><strong>窗口行完全没出现，还是晚于约定才出现？</strong> 已有行的数值不变，不代表停更；空行也不等于零笔。</li>
+<li><strong>该窗口是否已有符合规则的支付？</strong> 没有的话，没新结果可能正符合预期。</li>
+<li><strong>输出是持续更新，还是等窗口关闭？</strong> 后者本来就要等时间进度越过窗末。</li>
+<li><strong>直接查询是否比页面更新？</strong> 若是，问题在页面的轮询或缓存。</li>
+<li><strong>对告警</strong>：核对的是应发的那条通知是否送达，不是作业有没有处理记录。</li>
+</ul>
+<p><strong>再确定影响范围。</strong> 只坏一个账户、一个 partition，和所有区域一起停，排查范围不同。</p>
+<ul>
+<li>业务键在计算中可能被重新分组，不能把 source partition 当成下游的分组（见<a href="../02-%E7%8A%B6%E6%80%81%E5%BD%92%E5%B1%9E%E4%B8%8E%E6%95%B0%E6%8D%AE%E4%BA%A4%E6%8D%A2/">第 2 章</a>）。</li>
+</ul>
+<h2 id="112-进度分段与判别证据">11.2 进度分段与判别证据<a class="headerlink" href="#112-进度分段与判别证据" title="Permanent link">&para;</a></h2>
+<p><strong>沿同一批业务数据追四个边界，看哪个边界率先落后。</strong> 按相同的时间粒度采样，并与正常时段对照。</p>
 <ol>
-<li><strong>Source 无新增。</strong> 对应 partition 的队尾不动，已读位置已追平，没有 backlog（未消费积压）。若交易侧也没有符合条件的支付，没新结果可能符合预期；若交易已成功却找不到相应消息，查 producer 的发布确认和失败日志。只看引擎读入为零，不能区分没发和读不到。</li>
-<li><strong>Source backlog 或热点。</strong> 队尾往前走，已读位置追不上。若主要是 partition 3 的差值扩大，先比较各 partition 的新增量、读取量和读取错误。大量输入集中在少数 partition 或业务键才支持热点判断；只有积压集中，也可能是单路读取失败，或下游只堵住了那一路。</li>
-<li><strong>处理跟不上。</strong> 记录已读入，但某段 operator 的输入 queue 先增长，完成速率下降。查慢 task、资源等待和分组倾斜，并确认下游仍能及时接收。若该 operator 时间主要花在等下游接收，慢的是它看到的输出，不一定是它自己的计算。</li>
-<li><strong>Watermark 停住。</strong> Watermark 表示 event time 的推进程度。即使各路正在处理、积压没涨，若合并后的 watermark 停在 10:04，依赖它越过 10:10 才输出的窗口就不会出数。检查时间戳是否前进、是否有慢输入或空闲输入牵制合并进度。持续更新的结果不一定受这道门槛约束，不能单凭 watermark 停住解释所有停更。</li>
-<li><strong>Sink 或读取刷新变慢。</strong> 能输出的结果已进入待写 queue，但确认或 commit 延后，查目标端限流、重试和提交记录；若直接查询已读到新结果，只有页面旧，则查轮询或缓存。写请求已发出不是业务已可见。</li>
+<li><strong>Source 无新增</strong></li>
+<li><strong>现象</strong>：对应 partition 的队尾不动，已读位置已追平，没有 backlog（未消费的积压）。</li>
+<li><strong>判别</strong>：交易侧也没有符合条件的支付，没新结果可能符合预期；交易已成功却找不到消息，就查 producer 的发布确认和失败日志。</li>
+<li><strong>注意</strong>：只看引擎读入为零，区分不了「没发」和「读不到」。</li>
+<li><strong>Source backlog 或热点</strong></li>
+<li><strong>现象</strong>：队尾在前进，已读位置追不上。</li>
+<li><strong>判别</strong>：主要是 partition 3 的差值扩大时，先比较各 partition 的新增量、读取量和读取错误。大量输入集中在少数 partition 或业务键，才支持热点判断。</li>
+<li><strong>注意</strong>：只有积压集中，也可能是单路读取失败，或者下游只堵住了那一路。</li>
+<li><strong>处理跟不上</strong></li>
+<li><strong>现象</strong>：记录已读入，但某段 operator 的输入 queue 先增长，完成速率下降。</li>
+<li><strong>判别</strong>：查慢 task、资源等待和分组倾斜，并确认下游仍能及时接收。</li>
+<li><strong>注意</strong>：该 operator 的时间主要花在等下游接收时，慢的是它的输出端，不一定是它自己的计算。</li>
+<li><strong>Watermark 停住</strong></li>
+<li><strong>现象</strong>：各路都在处理、积压没涨，但合并后的 watermark 停在 10:04。依赖它越过 10:10 才输出的窗口就不会出数。</li>
+<li><strong>判别</strong>：检查时间戳是否前进，是否有慢输入或空闲输入拖住了合并进度（见<a href="../03-%E7%BB%93%E6%9E%9C%E6%97%B6%E6%9C%BA/">第 3 章</a>）。</li>
+<li><strong>注意</strong>：持续更新的结果不一定受这道门槛约束，不能单凭 watermark 停住解释所有停更。</li>
+<li><strong>Sink 或读取刷新变慢</strong></li>
+<li><strong>现象</strong>：能输出的结果已进入待写 queue，但确认或 commit 延后。</li>
+<li><strong>判别</strong>：查目标端限流、重试和提交记录。直接查询已读到新结果、只有页面还是旧的，就查轮询或缓存。</li>
+<li><strong>注意</strong>：写请求已发出，不代表业务上已经可见。</li>
 </ol>
-<h2 id="112-限流后的积压与证据顺序">11.2 限流后的积压与证据顺序<a class="headerlink" href="#112-限流后的积压与证据顺序" title="Permanent link">&para;</a></h2>
-<p>把章首的观测对到同一条时间轴。以下是手算用的诊断记录，不是引擎测试。假设输入恒为 6,000 条/秒，按输入条数计算进度，不拿一条聚合结果当一笔支付；故障开始时没有积压。</p>
+<h2 id="113-限流后的积压与证据顺序">11.3 限流后的积压与证据顺序<a class="headerlink" href="#113-限流后的积压与证据顺序" title="Permanent link">&para;</a></h2>
+<p><strong>把例子的观测对到同一条时间轴上。</strong> 以下是手算的诊断记录，不是引擎测试。</p>
 <ul>
-<li><strong>10:06:00</strong>：目标端先出现限流响应，sink 重试、待写 queue 增长。可见结果的推进速度降到相当于每秒处理 4,000 条输入。此时 source 仍可短暂按原速读取，由内部 queue 吸收差额。</li>
-<li><strong>10:06:30</strong>：上游累计生产 180,000 条，只推进了相当于 120,000 条的可见结果，差 <strong>60,000 条</strong>。短缓冲填满后，backpressure（下游接收不及导致上游等待）使读取放慢，差额开始更多留在 source。</li>
-<li><strong>10:07:00</strong>：按相同速率算，差额增至 <strong>120,000 条</strong>。这是尚未体现在可见结果中的输入进度差，不是 broker 上单独测得的 lag。此时即使看板偶尔更新，也只是在交付更早的数据。若改为 commit 一直失败，则可能完全不出数，不能沿用每秒推进 4,000 条的计算。</li>
+<li>输入恒为 6,000 条/秒；按输入条数计算进度，不把一条聚合结果当成一笔支付。</li>
+<li>故障开始时没有积压。</li>
 </ul>
-<p><strong>先后顺序只用来提出假设。</strong> 用同批写入的请求标识核对目标端限流日志、sink 重试和 queue 增长，并确认可见范围确实落后。采样延迟或共同的资源故障都能制造类似顺序；看到 source lag 和 sink 错误同时上升，还不能证明谁拖住了谁。</p>
-<h2 id="113-引擎的进度观测边界">11.3 引擎的进度观测边界<a class="headerlink" href="#113-引擎的进度观测边界" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>时刻</th>
+<th>观测</th>
+<th style="text-align: right;">可见结果落后的输入量</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>10:06:00</td>
+<td>目标端先出现限流响应，sink 重试，待写 queue 增长。可见结果的推进速度降到相当于每秒 4,000 条输入；source 仍可短暂按原速读取，由内部 queue 吸收差额</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>10:06:30</td>
+<td>上游累计生产 180,000 条，可见结果只推进了 120,000 条。短缓冲填满后，backpressure（下游接收不及导致上游等待）让读取放慢，差额更多留在 source</td>
+<td style="text-align: right;">60,000</td>
+</tr>
+<tr>
+<td>10:07:00</td>
+<td>按相同速率继续累积</td>
+<td style="text-align: right;">120,000</td>
+</tr>
+</tbody>
+</table>
 <ul>
-<li><strong><a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/ops/metrics/">Flink 2.3</a></strong>：按 subtask 找 <code>backPressuredTimeMsPerSecond</code> 首先升高的传输段，再到它的下游查等待；用 <code>currentInputWatermark</code> 与记录速率区分时间进度停滞和记录流动变慢。两者都不报告外部结果是否已经可读。</li>
-<li><strong><a href="https://spark.apache.org/docs/4.0.2/streaming/apis-on-dataframes-and-datasets.html#monitoring-streaming-queries">Spark Structured Streaming 4.0.2</a></strong>：在默认 micro-batch 模式，把批次的 <code>durationMs</code> 和 source 的 <code>startOffset</code>、<code>endOffset</code> 放在一起，区分每批取的数据少和批次本身耗时长。批次 offset 范围不是 broker 的实时队尾；还要另查队尾和未完成批次的运行记录。<code>eventTime.watermark</code> 是时间进度，不是输出确认。</li>
-<li><strong>RisingWave</strong>：用 <a href="https://docs.risingwave.com/performance/troubleshoot-high-latency">Barrier Latency 和 Actor Output Blocking Time Ratio</a> 找内部进度等待和受阻的传输段。直接查 materialized view 时，<a href="https://docs.risingwave.com/performance/troubleshoot-e2e-latency#materialized-views-vs-sink-latency">更新要等 barrier 全局提交</a>；有外部 sink 时则另查该目标的交付进度，不能用 view 已更新代替外部确认。</li>
+<li><strong>这个差额的含义</strong>：尚未体现在可见结果中的输入进度差，不是在 broker 上单独测得的 lag。此时看板即使偶尔更新，也只是在交付更早的数据。</li>
+<li><strong>另一种情形</strong>：如果 commit 一直失败，可能完全不出数，就不能沿用每秒推进 4,000 条的算法。</li>
 </ul>
-<h2 id="114-止损与恢复验收">11.4 止损与恢复验收<a class="headerlink" href="#114-止损与恢复验收" title="Permanent link">&para;</a></h2>
+<p><strong>先后顺序只用来提出假设。</strong> 要用同一批写入的请求标识，核对目标端限流日志、sink 重试和 queue 增长，并确认可见范围确实落后。</p>
 <ul>
-<li><strong>先解除已确认的阻塞。</strong> 若证据指向 sink，先恢复目标端容量或减掉争用写入额度的非关键流量。若最老未处理输入快超出 retention（源端数据保留期限），优先争取延长保留或另存可重放输入。盲目增并行度可能加重目标端限流，也不会拆开单个热点键；加快 watermark 可能把尚可计入的支付变成迟到数据。</li>
-<li><strong>验证净追赶和实际可见。</strong> 沿用手算，若修复后每秒实际推进相当于 8,000 条输入，新输入仍为 6,000 条/秒，120,000 条差额需要约 60 秒才能消化，前提是该速率持续且没有新增等待。对照各受影响 partition 确认积压持续下降，再直接查目标端和页面，确认最新可见窗口回到约定的延迟内，告警也确实送达。</li>
-<li><strong>按故障时段对账。</strong> 按窗口、区域和账户，用同一套去重、迟到与规则口径核对支付笔数、金额和应发告警 ID。积压归零、job 仍在运行或产生了新结果，都不能证明旧窗口没有漏算、重算或重复通知。</li>
+<li>采样延迟或共同的资源故障，都能制造出类似的先后顺序。</li>
+<li>看到 source lag 和 sink 错误同时上升，还不能证明谁拖住了谁。</li>
 </ul>
+<h2 id="114-引擎的进度观测边界">11.4 引擎的进度观测边界<a class="headerlink" href="#114-引擎的进度观测边界" title="Permanent link">&para;</a></h2>
+<p><strong>各引擎的指标能定位内部哪一段在等，但都不报告外部结果是否已经可读。</strong></p>
+<table>
+<thead>
+<tr>
+<th>引擎</th>
+<th>定位卡住的环节</th>
+<th>区分时间进度停滞</th>
+<th>不能说明什么</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/ops/metrics/">Flink 2.3</a></td>
+<td>按 subtask 找 <code>backPressuredTimeMsPerSecond</code> 最先升高的传输段，再到它的下游查等待</td>
+<td><code>currentInputWatermark</code> 对照记录速率</td>
+<td>外部结果是否可读</td>
+</tr>
+<tr>
+<td><a href="https://spark.apache.org/docs/4.0.2/streaming/apis-on-dataframes-and-datasets.html#monitoring-streaming-queries">Spark Structured Streaming 4.0.2</a>（默认 micro-batch）</td>
+<td>批次 <code>durationMs</code> 对照 source 的 <code>startOffset</code>、<code>endOffset</code></td>
+<td><code>eventTime.watermark</code></td>
+<td>输出是否确认；broker 的实时队尾</td>
+</tr>
+<tr>
+<td>RisingWave</td>
+<td><a href="https://docs.risingwave.com/performance/troubleshoot-high-latency">Barrier Latency 和 Actor Output Blocking Time Ratio</a></td>
+<td>—</td>
+<td>外部 sink 的交付进度</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li><strong>Spark</strong>：<code>durationMs</code> 和 offset 范围放在一起，能区分「每批取的数据少」和「批次本身耗时长」。批次 offset 范围不是 broker 的实时队尾，还要另查队尾和未完成批次的运行记录。</li>
+<li><strong>RisingWave</strong>：直接查 materialized view 时，<a href="https://docs.risingwave.com/performance/troubleshoot-e2e-latency#materialized-views-vs-sink-latency">更新要等 barrier 全局提交</a>。有外部 sink 时要另查该目标的交付进度，不能用 view 已更新代替外部确认。</li>
+</ul>
+<h2 id="115-止损与恢复验收">11.5 止损与恢复验收<a class="headerlink" href="#115-止损与恢复验收" title="Permanent link">&para;</a></h2>
+<p><strong>先解除已经确认的阻塞，不要盲目加速。</strong></p>
+<ul>
+<li><strong>证据指向 sink</strong>：先恢复目标端容量，或者减掉争用写入额度的非关键流量。</li>
+<li><strong>最老未处理输入快超出 retention</strong>（源端数据保留期限）：优先延长保留，或另存一份可重放的输入。</li>
+<li><strong>不要做的</strong>：</li>
+<li>盲目增加并行度，可能加重目标端限流，也拆不开单个热点键。</li>
+<li>强行加快 watermark，可能把本来还能计入的支付变成迟到数据。</li>
+</ul>
+<p><strong>恢复验收分三步：</strong></p>
+<ol>
+<li><strong>验证净追赶</strong>：沿用手算，修复后若实际推进速度相当于每秒 8,000 条输入、新输入仍为 6,000 条/秒，120,000 条差额约需 60 秒消化。前提是该速率持续、没有新增等待。对照各受影响 partition，确认积压在持续下降。</li>
+<li><strong>验证实际可见</strong>：直接查目标端和页面，确认最新可见窗口回到约定延迟内，告警也确实送达。</li>
+<li><strong>按故障时段对账</strong>：按窗口、区域和账户，用同一套去重、迟到和规则口径，核对支付笔数、金额和应发告警 ID。积压归零、job 仍在运行、产生了新结果，都不能证明旧窗口没有漏算、重算或重复通知。</li>
+</ol>
+<h2 id="小结">小结<a class="headerlink" href="#小结" title="Permanent link">&para;</a></h2>
+<p>回到开头的问题：</p>
+<ul>
+<li><strong>是不是故障</strong>：先查目标端的实际结果，分清没出现和晚出现，再确认该窗口本来有没有数据、输出是否要等窗口关闭（11.1）。</li>
+<li><strong>卡在哪一段</strong>：沿四个进度边界找率先落后的一段（11.2）。时间轴上的先后只能提出假设，要用同批请求标识核实（11.3）。引擎指标只能定位内部的等待（11.4）。</li>
+<li><strong>怎样止损</strong>：只解除已确认的阻塞；加并行度和加快 watermark 都可能帮倒忙（11.5）。</li>
+<li><strong>怎样确认恢复</strong>：积压净下降、最新结果回到约定延迟、故障时段对账无误，三项都要满足（11.5）。</li>
+</ul>
+<p>回到例子：华东看板停在 10:05，是因为 10:06 起目标端限流，可见结果每秒落后 2,000 条输入，积压逐步推回 source。恢复目标端容量后，按每秒净追 2,000 条，约 60 秒追平；之后还要对账 10:05–10:15 的窗口。</p>
+<p>结果迟迟不出，有时还伴随着 state 越来越大、checkpoint 越来越慢。下一章处理这类问题。</p>
 <p><a href="../00-%E5%BA%8F%E7%AB%A0/#全书总览">全书总览</a> · <a href="../part-03-%E6%8E%92%E9%9A%9C%E7%AF%87%E5%BA%8F%E7%AB%A0/">返回排障篇序章</a> · <a href="../12-%E7%8A%B6%E6%80%81%E5%A2%9E%E9%95%BF%E4%B8%8ECheckpoint/">下一章：状态增长与 Checkpoint</a></p></div>
             </div>
         </div>

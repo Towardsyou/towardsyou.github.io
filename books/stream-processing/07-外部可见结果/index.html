@@ -59,6 +59,10 @@
             
             <li class="nav-item" data-bs-level="1"><a href="#第-7-章外部可见结果" class="nav-link">第 7 章｜外部可见结果</a>
               <ul class="nav flex-column">
+            <li class="nav-item" data-bs-level="2"><a href="#贯穿例子一笔支付两个外部结果" class="nav-link">贯穿例子：一笔支付，两个外部结果</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
             <li class="nav-item" data-bs-level="2"><a href="#71-sourcestate-与外部可见性" class="nav-link">7.1 Source、State 与外部可见性</a>
               <ul class="nav flex-column">
               </ul>
@@ -68,6 +72,10 @@
               </ul>
             </li>
             <li class="nav-item" data-bs-level="2"><a href="#73-commit-与恢复进度" class="nav-link">7.3 Commit 与恢复进度</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#小结" class="nav-link">小结</a>
               <ul class="nav flex-column">
               </ul>
             </li>
@@ -83,42 +91,105 @@
                     <div class="col-md-9" role="main">
 
 <h1 id="第-7-章外部可见结果">第 7 章｜外部可见结果<a class="headerlink" href="#第-7-章外部可见结果" title="Permanent link">&para;</a></h1>
-<p>一笔支付进入消息队列。入湖作业关联了商户信息，追加一行，湖表里的笔数从 42 变成 43；风控作业也因这笔支付越过阈值，发出一条通知。两条流水线都在外部动作成功之后、记下处理完成之前崩溃。重启后，内部计数从旧 state 重新算到 43；但如果照样追加一行，湖表就经历了 <strong>42 → 43 → 44</strong>，值班人也会收到第二条通知。</p>
-<p>反过来，若总是先记下「完成」再写，崩溃发生在两步之间，重启便会跳过尚未写入的支付，湖表仍是 42。只交换两步的顺序，不能同时消除重复和遗漏。</p>
+<p>前两章让引擎内部的 state 能回到一致的恢复点。可是结果一旦写进湖表、发给值班人，外部世界不会跟着回滚。重启后重做的工作，可能把同一个结果再交付一次，也可能漏掉一次。本章要回答：<strong>怎样让外部结果不因重试而多生效或少生效？引擎、目标端各要保证什么？</strong></p>
+<p><strong>本章结论</strong></p>
+<ul>
+<li><strong>只调整「写外部」和「记完成」的先后顺序，不能同时消除重复和遗漏。</strong>（贯穿例子）</li>
+<li><strong>Exactly-once 不要求计算只执行一次，而要求约定范围内的结果不因重试多生效或少生效。</strong> 它分三层：source 可重放、state 与输入进度一致、外部结果按约定生效。前两层做对了，第三层仍要单独设计。（7.1）</li>
+<li><strong>幂等写入靠目标端认出同一个结果。</strong> 标识要稳定，版本要能比较，去重要一直做到承诺的终点。（7.2）</li>
+<li><strong>事务提交靠「先准备、后发布」，并用持久化的恢复进度决定发布什么。</strong> 恢复时要区分三种状态，尤其要能认出已经提交、但执行者没记下的那一次。（7.3）</li>
+<li><strong>每种保证都止于某个目标端。</strong> Kafka 事务止于 Kafka，湖表提交止于表，通知服务要另行处理。（7.3、7.4）</li>
+</ul>
+<h2 id="贯穿例子一笔支付两个外部结果">贯穿例子：一笔支付，两个外部结果<a class="headerlink" href="#贯穿例子一笔支付两个外部结果" title="Permanent link">&para;</a></h2>
+<p>一笔支付进入消息队列。入湖作业关联商户信息后追加一行，湖表里的笔数从 42 变成 43；风控作业也因这笔支付越过阈值，发出一条通知。崩溃发生在「外部动作」和「记下处理完成」两步之间：</p>
+<table>
+<thead>
+<tr>
+<th>两步的顺序</th>
+<th>重启后</th>
+<th>湖表</th>
+<th>通知</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>先写外部，再记完成</td>
+<td>内部计数从旧 state 重新算到 43，再追加一行</td>
+<td>42 → 43 → 44</td>
+<td>值班人收到第二条</td>
+</tr>
+<tr>
+<td>先记完成，再写外部</td>
+<td>跳过尚未写入的支付</td>
+<td>仍是 42</td>
+<td>漏发</td>
+</tr>
+</tbody>
+</table>
+<p><strong>两种顺序各错一边。</strong> 要同时不重不漏，需要目标端认出重复的写入（7.2），或者让「发布」和「记完成」成为同一个原子动作（7.3）。</p>
+<p>下图标出三层保证各自管到哪里：</p>
+<div class="mermaid">flowchart LR
+  Q["消息队列&lt;br/&gt;1. 可重放"] --&gt; S["引擎 state&lt;br/&gt;2. 与输入进度一致"]
+  S --&gt; L["湖表 / Kafka&lt;br/&gt;3. 按约定生效"]
+  S --&gt; N["通知服务&lt;br/&gt;3. 按约定生效"]</div>
 <h2 id="71-sourcestate-与外部可见性">7.1 Source、State 与外部可见性<a class="headerlink" href="#71-sourcestate-与外部可见性" title="Permanent link">&para;</a></h2>
-<p><strong>Exactly-once 不要求计算只执行一次，而要求约定范围内的结果不因重试多生效或少生效。</strong> 这个保证分三层：</p>
+<p><strong>Exactly-once 是对结果的承诺，不是对执行次数的承诺。</strong> 它分三层：</p>
 <ol>
-<li><strong>Source 可重放。</strong> 恢复时能从保存的位置续读，且所需数据仍在保留期内。两个不同位置上的重复业务事件，不会因 source 可重放而自动合并。</li>
-<li><strong>State 与输入进度一致。</strong> 恢复点要对应同一段输入：已纳入 state 的效果不能再加一遍，未纳入的工作不能被跳过。重放还应遵守原有的业务规则；若 join 在重试时任意换用更新后的商户版本，恢复机制不会替业务选回正确的版本。</li>
-<li><strong>外部结果按约定生效。</strong> 先定读者和可见边界：Iceberg 读者看到一个 table snapshot，Kafka consumer 读到已提交的消息，值班人收到通知。前两层做对了，也不能撤回已经送达的通知。</li>
+<li><strong>Source 可重放</strong>：恢复时能从保存的位置续读，所需数据仍在保留期内。</li>
+<li>两个不同位置上的重复业务事件，不会因为 source 可重放就自动合并。</li>
+<li><strong>State 与输入进度一致</strong>：恢复点对应同一段输入，已纳入 state 的效果不能再加一遍，未纳入的工作不能被跳过（见<a href="../05-%E4%B8%80%E8%87%B4%E5%BF%AB%E7%85%A7%E4%B8%8E%E6%8B%A5%E5%A0%B5/">第 5 章</a>）。</li>
+<li>重放还要遵守原有的业务规则。若 join 在重试时随意换用更新后的商户版本，恢复机制不会替业务选回正确的版本。</li>
+<li><strong>外部结果按约定生效</strong>：先定读者和可见边界。Iceberg 读者看到的是一个 table snapshot，Kafka consumer 读到的是已提交的消息，值班人收到的是通知。</li>
+<li>前两层做对了，也撤不回已经送达的通知。</li>
 </ol>
-<p>前两层解决「从哪里接着算」，第三层解决「算过的效果要不要再交付」。<a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/connectors/datastream/guarantees/">Flink 的连接器保证</a>就把 state 更新和 sink 交付分开讨论。</p>
+<p><strong>前两层解决「从哪里接着算」，第三层解决「算过的效果要不要再交付」。</strong> <a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/connectors/datastream/guarantees/">Flink 的连接器保证</a>就把 state 更新和 sink 交付分开讨论。</p>
 <h2 id="72-idempotency-与结果标识">7.2 Idempotency 与结果标识<a class="headerlink" href="#72-idempotency-与结果标识" title="Permanent link">&para;</a></h2>
-<p><strong>Idempotency</strong> 指同一结果重复写入，不会改变写入一次后的效果。关键不是重试次数，而是目标能否认出这是同一个结果，并在写入边界上原子地处理它。</p>
+<p><strong>Idempotency（幂等）指同一结果重复写入，效果和写入一次相同。</strong> 关键不是重试多少次，而是目标端能否认出这是同一个结果，并在写入边界上原子地处理它。</p>
 <ul>
-<li><strong>标识要稳定。</strong> 每笔支付只占一行时，可用支付事件 ID 作为唯一键，做原子的 upsert。重试可以再写同一行，不能再执行一次「笔数加一」。</li>
-<li><strong>顺序要受约束。</strong> 若允许修正结果，写入时还要比较业务版本。旧版本的重试不能盖掉新版本；同一 ID、同一版本也必须代表同一份结果。</li>
-<li><strong>去重要做到承诺的终点。</strong> 告警表只有一行，不代表收件人只收到一次。若通知服务不认稳定的请求标识，也无法查明上次发送是否已生效，那么发送成功但响应丢失后，重试可能重复，不重试可能漏发。</li>
+<li><strong>标识要稳定</strong>：每笔支付只占一行时，用支付事件 ID 作唯一键，做原子的 upsert。重试可以再写同一行，但不能再执行一次「笔数加一」。</li>
+<li><strong>顺序要受约束</strong>：允许修正结果时，写入还要比较业务版本。旧版本的重试不能盖掉新版本；同一 ID、同一版本也必须代表同一份结果。</li>
+<li><strong>去重要做到承诺的终点</strong>：告警表只有一行，不代表收件人只收到一次。通知服务既不认稳定的请求标识、也查不到上次发送是否生效时，发送成功但响应丢失之后，重试可能重复，不重试可能漏发。</li>
 </ul>
-<p>逐条幂等不必等整个 batch 凑齐再发布，但读者可能先看到部分结果。若承诺一批结果一起可见，就要把原子性做到整批，而不只是每行。</p>
+<p><strong>逐行幂等不保证整批同时可见。</strong> 逐条幂等不必等整个 batch 凑齐再发布，但读者可能先看到部分结果。若承诺一批结果一起可见，原子性就要做到整批，而不只是每一行。</p>
 <h2 id="73-commit-与恢复进度">7.3 Commit 与恢复进度<a class="headerlink" href="#73-commit-与恢复进度" title="Permanent link">&para;</a></h2>
-<p><strong>Commit</strong> 是使目标端接受一组变更的动作。协调协议可以先准备输出，使其暂时不可见，再用持久化的恢复进度决定哪些输出可以发布。每次写入用了 transaction 还不够：两次重试完全可能各提交一次。</p>
-<p>以 checkpoint 驱动的协议为例，恢复时要区分三种状态：</p>
+<p><strong>Commit 是让目标端接受一组变更的动作。</strong> 协调协议先准备好输出，使其暂时不可见，再用持久化的恢复进度决定哪些输出可以发布。</p>
+<p><strong>每次写入都用了 transaction 还不够</strong>：两次重试完全可能各提交一次。以 checkpoint 驱动的协议为例，恢复时要区分三种状态：</p>
 <ul>
-<li><strong>Checkpoint 未完成。</strong> 仅由本轮覆盖的输出不应提前对读者生效。恢复可以从较早的位置重做；暂存的文件存在，并不代表已经发布。</li>
-<li><strong>Checkpoint 已完成，目标尚未 commit。</strong> Source 恢复后未必会再读这段输入。需要从恢复点找回待提交的输出，或找回能定位这些输出的引用。</li>
-<li><strong>目标已 commit，执行者没记下成功。</strong> 需要认出历史提交，避免重新追加。依据可以是目标端可查询的 transaction 状态，也可以是随结果原子发布的提交标识；不能只看本地日志。</li>
+<li><strong>Checkpoint 未完成</strong>：仅由本轮覆盖的输出不应提前生效。恢复可以从较早的位置重做；暂存的文件存在，不代表已经发布。</li>
+<li><strong>Checkpoint 已完成，目标尚未 commit</strong>：source 恢复后未必会再读这段输入。需要从恢复点找回待提交的输出，或者能定位这些输出的引用。</li>
+<li><strong>目标已 commit，执行者没记下成功</strong>：需要认出这次历史提交，避免重新追加。依据可以是目标端可查询的 transaction 状态，也可以是随结果原子发布的提交标识，不能只看本地日志。</li>
 </ul>
-<p>这类协议用等待换取可见性保证。Checkpoint 的节奏会影响何时能提交，目标端提交或读者刷新还可能再增加等待。<a href="https://kafka.apache.org/40/streams/core-concepts/#processing-guarantees">Kafka Streams</a>提供了另一种边界：在 Kafka 内启用 exactly-once 时，可以把输入 offset、state store 更新和输出写入一起原子提交。这仍不涵盖下游另行发送的通知。</p>
+<p><strong>这类协议用等待换可见性保证。</strong> checkpoint 的节奏决定何时能提交，目标端的提交和读者的刷新还可能再增加等待。</p>
+<p><strong>可作为对照</strong>：<a href="https://kafka.apache.org/40/streams/core-concepts/#processing-guarantees">Kafka Streams</a> 在 Kafka 内启用 exactly-once 时，可以把输入 offset、state store 更新和输出写入一起原子提交。但这仍不涵盖下游另行发送的通知。</p>
+<h2 id="小结">小结<a class="headerlink" href="#小结" title="Permanent link">&para;</a></h2>
+<p>回到开头的问题：</p>
+<ul>
+<li><strong>为什么调顺序不够</strong>：先写后记会重复，先记后写会漏，崩溃总能落在两步之间（贯穿例子）。</li>
+<li><strong>怎样不多生效</strong>：让目标端认出同一个结果，靠稳定标识和版本比较做幂等写入（7.2）；或者让提交进度随结果一起原子发布，恢复时据此认出已提交的那次（7.3）。</li>
+<li><strong>怎样不少生效</strong>：source 可重放、state 与输入进度一致，并且已完成 checkpoint 对应的待提交输出在恢复后仍能找回（7.1、7.3）。</li>
+<li><strong>各方要保证什么</strong>：source 负责可重放，引擎负责 state 与进度一致，目标端负责认出重复或提供原子提交。每种保证都止于自己的目标端（7.1、7.4）。</li>
+</ul>
+<p>回到例子：湖表若用支付事件 ID 做 upsert，或用随 snapshot 发布的 checkpoint 进度识别已提交的那一轮，重启后就停在 43；通知服务若能按稳定标识查询或幂等处理，值班人就只收到一条。</p>
+<p>至此，引擎篇讲完了结果怎样算出来、怎样恢复、怎样对外生效。应用篇回到看板、告警和入湖三个场景，看这些机制怎样落地。</p>
 <h2 id="74-实现细节发布边界与重试依据">7.4 实现细节：发布边界与重试依据<a class="headerlink" href="#74-实现细节发布边界与重试依据" title="Permanent link">&para;</a></h2>
 <h3 id="741-apache-iceberg-的-checkpoint-与-table-snapshot">7.4.1 Apache Iceberg 的 Checkpoint 与 Table Snapshot<a class="headerlink" href="#741-apache-iceberg-的-checkpoint-与-table-snapshot" title="Permanent link">&para;</a></h3>
-<p>这里限定为 <strong>Apache Iceberg 1.10.0 中面向 Flink 1.20 的 legacy sink，走 streaming append 路径</strong>。不把下面的恢复细节套到 Sink V2，也不据此推断与 Flink 2.3 的兼容性。<a href="https://iceberg.apache.org/docs/1.10.0/flink-writes/#notes">Flink Writes</a>区分了两种 sink，并指出 successful checkpoint 和 successful Iceberg commit 是两个事件。</p>
+<p><strong>范围</strong>：这里限定为 <strong>Apache Iceberg 1.10.0 中面向 Flink 1.20 的 legacy sink，走 streaming append 路径</strong>。不把下面的恢复细节套到 Sink V2，也不据此推断与 Flink 2.3 的兼容性。<a href="https://iceberg.apache.org/docs/1.10.0/flink-writes/#notes">Flink Writes</a> 区分了两种 sink，并指出 successful checkpoint 和 successful Iceberg commit 是两个事件。</p>
+<p><strong>一次提交分三步：</strong></p>
 <ol>
-<li><strong>准备文件并保存 pending committables。</strong> Writer 在 checkpoint 时完成并上传 data files。Committer 把待提交文件的清单写成临时 manifest，在 checkpoint 的 operator state 中保存按 checkpoint ID 索引的 manifest 引用，以及原 Flink job ID。这里的 pending committables 是待发布的文件信息，不是已提交的表行。</li>
-<li><strong>收到 checkpoint 完成通知后提交。</strong> Committer 可以把截至该 checkpoint 的 pending append 一起提交。Iceberg 生成引用这些 data files 的新 table snapshot。<strong>真正推进表可见边界的是原子切换表的 metadata 指针</strong>：新 metadata 将目标 branch 指向新 snapshot。之后，刷新 metadata 并读取该 branch 最新 snapshot 的读者才会看到新行；已固定在旧 snapshot 上的查询不受影响。文件上传、写好 manifest、Flink checkpoint 完成，都不是这次切换。<a href="https://iceberg.apache.org/spec/">Iceberg Spec</a>与<a href="https://iceberg.apache.org/docs/1.10.0/reliability/">可靠性文档</a>描述了这个发布边界。</li>
-<li><strong>恢复时对照表内进度。</strong> Committer 从恢复的 operator state 找回待提交的 manifest 引用和原 job ID。它从目标 branch 的当前 snapshot 沿 parent 向前查找：对该版本写出的 snapshot，按 <code>flink.job-id</code> 和 <code>flink.operator-id</code> 识别原写入者，从最近匹配且带进度的 snapshot summary 读取 <code>flink.max-committed-checkpoint-id</code>。表的最新 snapshot 可能是别的写入者提交的，不能只看它。恢复只提交 state 中晚于已识别进度的 pending 条目；若相关 snapshot 已记录本轮进度，就不会为本轮再次追加。</li>
+<li><strong>准备文件，保存 pending committables。</strong></li>
+<li>Writer 在 checkpoint 时完成并上传 data files。</li>
+<li>Committer 把待提交文件的清单写成临时 manifest，并在 checkpoint 的 operator state 中保存按 checkpoint ID 索引的 manifest 引用，以及原 Flink job ID。</li>
+<li>这里的 pending committables 是待发布的文件信息，不是已提交的表行。</li>
+<li><strong>收到 checkpoint 完成通知后提交。</strong></li>
+<li>Committer 把截至该 checkpoint 的 pending append 一起提交，Iceberg 生成引用这些 data files 的新 table snapshot。</li>
+<li><strong>真正推进可见边界的，是原子切换表的 metadata 指针</strong>：新 metadata 把目标 branch 指向新 snapshot。之后，刷新 metadata 并读取该 branch 最新 snapshot 的读者才会看到新行；已固定在旧 snapshot 上的查询不受影响。</li>
+<li>文件上传、写好 manifest、Flink checkpoint 完成，都不是这次切换。<a href="https://iceberg.apache.org/spec/">Iceberg Spec</a> 与<a href="https://iceberg.apache.org/docs/1.10.0/reliability/">可靠性文档</a>描述了这个发布边界。</li>
+<li><strong>恢复时对照表内进度。</strong></li>
+<li>Committer 从恢复的 operator state 找回待提交的 manifest 引用和原 job ID。</li>
+<li>它从目标 branch 的当前 snapshot 沿 parent 向前查找：对该版本写出的 snapshot，按 <code>flink.job-id</code> 和 <code>flink.operator-id</code> 识别原写入者，从最近匹配且带进度的 snapshot summary 读取 <code>flink.max-committed-checkpoint-id</code>。表的最新 snapshot 可能是别的写入者提交的，不能只看它。</li>
+<li>只提交 state 中晚于已识别进度的 pending 条目；相关 snapshot 已记录本轮进度时，不会为本轮再次追加。</li>
 </ol>
-<p>下图对照从同一个已完成的 checkpoint 恢复时，两个失败点为何有不同结果。</p>
+<p>下图对照从同一个已完成的 checkpoint 恢复时，两个失败点为什么结果不同。</p>
 <div class="mermaid">sequenceDiagram
     participant S as Flink Sink
     participant C as Flink Checkpoint
@@ -136,16 +207,33 @@
         S-&gt;&gt;T: 查 snapshot history，进度已覆盖本轮
         Note over S,T: 跳过已提交的条目
     end</div>
-<p>关键在于提交进度与 table snapshot 一起发布，不依赖执行者事后再补记成功。这个机制要求能恢复原 sink state，并保留可查的提交历史和 pending 文件；过早执行 snapshot expiration 或 orphan file cleanup 会破坏这些前提。它识别的是<strong>同一写入者的 checkpoint 提交进度</strong>，不是按支付事件 ID 去重，也不保证从头新建作业后重新追加不会重复。</p>
+<p><strong>关键在于提交进度与 table snapshot 一起发布</strong>，不依赖执行者事后补记成功。</p>
+<ul>
+<li><strong>前提</strong>：能恢复原 sink state，并保留可查的提交历史和 pending 文件。过早执行 snapshot expiration 或 orphan file cleanup 会破坏这些前提。</li>
+<li><strong>识别范围</strong>：识别的是<strong>同一写入者的 checkpoint 提交进度</strong>，不是按支付事件 ID 去重，也不保证从头新建作业后重新追加不会重复。</li>
+</ul>
 <h3 id="742-spark-structured-streaming-的-batch-id">7.4.2 Spark Structured Streaming 的 Batch ID<a class="headerlink" href="#742-spark-structured-streaming-的-batch-id" title="Permanent link">&para;</a></h3>
-<p>在 <strong>Spark Structured Streaming 4.0.2</strong> 的默认 micro-batch 模式中，<a href="https://spark.apache.org/docs/4.0.2/streaming/apis-on-dataframes-and-datasets.html#using-foreach-and-foreachbatch"><code>foreachBatch</code></a>把每个 batch 的输出和 <code>batchId</code> 交给自定义写入逻辑。它默认只提供 at-least-once 写入保证，不适用于 continuous processing 模式。</p>
-<p>同一查询沿用原 checkpoint 重试时，目标端可以用查询身份和 <code>batchId</code> 识别同一批。若用批次账本去重，<strong>数据写入和批次完成记录必须在目标端原子生效</strong>：部分数据写入就登记完成会漏行，整批写完再单独登记则仍可能重复。另一条路是让各行本身可以安全重试，但这不提供整批原子可见性。<code>batchId</code> 不是跨查询或重建 checkpoint 后通用的业务 ID。</p>
+<p><strong>在 Spark Structured Streaming 4.0.2 的默认 micro-batch 模式中，<a href="https://spark.apache.org/docs/4.0.2/streaming/apis-on-dataframes-and-datasets.html#using-foreach-and-foreachbatch"><code>foreachBatch</code></a> 把每个 batch 的输出和 <code>batchId</code> 交给自定义写入逻辑。</strong> 它默认只提供 at-least-once 写入保证，不适用于 continuous processing 模式。</p>
+<p><strong>同一查询沿用原 checkpoint 重试时，目标端可以用查询身份和 <code>batchId</code> 识别同一批。</strong></p>
+<ul>
+<li><strong>用批次账本去重</strong>：数据写入和批次完成记录必须在目标端原子生效。部分数据写入就登记完成会漏行；整批写完再单独登记，仍可能重复。</li>
+<li><strong>让各行可以安全重试</strong>：另一条路，但不提供整批原子可见性。</li>
+<li><strong>适用范围</strong>：<code>batchId</code> 不是跨查询或重建 checkpoint 后通用的业务 ID。</li>
+</ul>
 <h3 id="743-flink-kafka-sink-与-read_committed">7.4.3 Flink Kafka Sink 与 <code>read_committed</code><a class="headerlink" href="#743-flink-kafka-sink-与-read_committed" title="Permanent link">&para;</a></h3>
-<p><a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/connectors/datastream/kafka/#fault-tolerance">Flink 2.3 文档中的 Kafka sink</a>在启用 checkpoint 并使用 <code>EXACTLY_ONCE</code> 时，通过 Kafka transaction 协调提交。消息到达 broker 不等于已提交。消费者使用 <a href="https://kafka.apache.org/40/configuration/consumer-configs/#isolation.level"><code>isolation.level=read_committed</code></a>，才会过滤已中止的事务记录，并且不会越过该分区尚未结束的事务去读取后面的记录。</p>
-<p>因此，producer 已经写入和 consumer 已经可读是两个时间点。同一 Kafka 集群里的不同作业要使用不同的 <code>transactionalIdPrefix</code>，避免事务彼此干扰。事务超时要为 checkpoint 和故障后恢复提交留出足够时间；未完成的事务也可能延迟后续记录对 <code>read_committed</code> 消费者的可见性。保证止于 Kafka，消费者再调用通知服务时，要另行处理那次外部动作。</p>
+<p><strong><a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/connectors/datastream/kafka/#fault-tolerance">Flink 2.3 的 Kafka sink</a> 在启用 checkpoint 并使用 <code>EXACTLY_ONCE</code> 时，通过 Kafka transaction 协调提交。</strong> 消息到达 broker 不等于已提交。</p>
+<ul>
+<li><strong>读端要配合</strong>：消费者使用 <a href="https://kafka.apache.org/40/configuration/consumer-configs/#isolation.level"><code>isolation.level=read_committed</code></a>，才会过滤已中止的事务记录，也不会越过该分区尚未结束的事务去读后面的记录。所以 producer 已写入和 consumer 可读是两个时间点。</li>
+<li><strong>事务隔离</strong>：同一 Kafka 集群里的不同作业要使用不同的 <code>transactionalIdPrefix</code>，避免事务互相干扰。</li>
+<li><strong>事务超时</strong>：要为 checkpoint 和故障后的恢复提交留出足够时间。未完成的事务也可能推迟后续记录对 <code>read_committed</code> 消费者的可见性。</li>
+<li><strong>保证止于 Kafka</strong>：消费者再调用通知服务时，要另行处理那次外部动作。</li>
+</ul>
 <h3 id="744-risingwave-的查询与-sink-边界">7.4.4 RisingWave 的查询与 Sink 边界<a class="headerlink" href="#744-risingwave-的查询与-sink-边界" title="Permanent link">&para;</a></h3>
-<p>按 <a href="https://docs.risingwave.com/performance/troubleshoot-e2e-latency">RisingWave 的延迟文档</a>，直接用 batch query 查询 materialized view 时，更新要等相关 barrier 全局提交才可见。看板若直接查询该 view，不必再维护一条外部投递链路，但不能把 operator 已处理当作查询已可见。</p>
-<p>通过 sink 向外部系统交付则是另一条路径。此时要按具体 connector 和目标的交付、提交和读取规则判断可见性；内置查询的一致性不能替外部结果背书。</p>
+<p><strong>直接查询 materialized view 和通过 sink 交付，是两条不同的可见路径。</strong></p>
+<ul>
+<li><strong>直接查询</strong>：按 <a href="https://docs.risingwave.com/performance/troubleshoot-e2e-latency">RisingWave 的延迟文档</a>，batch query 查询 materialized view 时，更新要等相关 barrier 全局提交后才可见。看板直接查询该 view，就不必再维护一条外部投递链路，但不能把 operator 已处理当作查询已可见。</li>
+<li><strong>通过 sink 交付</strong>：要按具体 connector 和目标端的交付、提交和读取规则判断可见性。内置查询的一致性不能替外部结果背书。</li>
+</ul>
 <p><a href="../00-%E5%BA%8F%E7%AB%A0/#全书总览">全书总览</a> · <a href="../06-%E6%81%A2%E5%A4%8D%E4%B8%8E%E6%89%A9%E5%AE%B9/">上一章：恢复与扩容</a> · <a href="../part-02-%E5%BA%94%E7%94%A8%E7%AF%87%E5%BA%8F%E7%AB%A0/">下一步：应用篇序章</a></p></div>
             </div>
         </div>

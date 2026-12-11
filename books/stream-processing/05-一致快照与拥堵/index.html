@@ -59,15 +59,23 @@
             
             <li class="nav-item" data-bs-level="1"><a href="#第-5-章一致快照与拥堵" class="nav-link">第 5 章｜一致快照与拥堵</a>
               <ul class="nav flex-column">
+            <li class="nav-item" data-bs-level="2"><a href="#贯穿例子一笔在途的订单" class="nav-link">贯穿例子：一笔在途的订单</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
             <li class="nav-item" data-bs-level="2"><a href="#51-consistent-snapshot-与恢复边界" class="nav-link">5.1 Consistent Snapshot 与恢复边界</a>
               <ul class="nav flex-column">
               </ul>
             </li>
-            <li class="nav-item" data-bs-level="2"><a href="#52-barrier-alignment-与-in-flight-data" class="nav-link">5.2 Barrier Alignment 与 In-Flight Data</a>
+            <li class="nav-item" data-bs-level="2"><a href="#52-拥堵中的快照barrier-alignment-与-unaligned-checkpoint" class="nav-link">5.2 拥堵中的快照：Barrier Alignment 与 Unaligned Checkpoint</a>
               <ul class="nav flex-column">
               </ul>
             </li>
             <li class="nav-item" data-bs-level="2"><a href="#53-checkpoint-coordination-的引擎对照" class="nav-link">5.3 Checkpoint Coordination 的引擎对照</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#小结" class="nav-link">小结</a>
               <ul class="nav flex-column">
               </ul>
             </li>
@@ -83,38 +91,57 @@
                     <div class="col-md-9" role="main">
 
 <h1 id="第-5-章一致快照与拥堵">第 5 章｜一致快照与拥堵<a class="headerlink" href="#第-5-章一致快照与拥堵" title="Permanent link">&para;</a></h1>
-<p>入湖任务 A 从消息队列读取、清洗订单，再发给任务 B；B 结合另一条流里的商户变更做 join。一笔订单可能已经从 A 发出，却还没到 B。如果这时分别保存两边的 state，重启后，这笔订单该由 source 重读、由 A 重发，还是由 B 继续处理？</p>
-<h2 id="51-consistent-snapshot-与恢复边界">5.1 Consistent Snapshot 与恢复边界<a class="headerlink" href="#51-consistent-snapshot-与恢复边界" title="Permanent link">&para;</a></h2>
-<p>一次 <strong>cut</strong> 为每个 task 划一条边界：从开始到边界的所有操作都纳入 snapshot。各 task 的边界不必在同一个墙钟时刻。<strong>Consistent cut 的条件是：如果纳入了一次接收，就必须纳入对应的发送。</strong> 这是 <a href="https://lamport.azurewebsites.net/pubs/chandy.pdf">Chandy–Lamport distributed snapshot</a> 的基本一致性条件在消息传递上的含义。</p>
-<p>设 A 把订单分区 offset 42 的记录清洗成 <code>x</code>，发给 B。两个 task 独立保存时，有两种结果：</p>
+<p>入湖作业不停地读、算、写，故障随时可能发生。要从故障中恢复，就得在作业运行时留下恢复点。难点在于：一条记录可能已经从上游发出，却还没被下游处理。本章要回答：<strong>怎样的恢复点才算一致？作业不停下来，怎样划出这样的边界？流水线拥堵时，划边界要等什么，能不能少等？</strong></p>
+<p><strong>本章结论</strong></p>
+<ul>
+<li><strong>一致的 cut 必须满足：纳入了一次接收，就必须纳入对应的发送。</strong> 只分别保存各 task 的 state，会漏掉在途数据或造成因果矛盾。（5.1）</li>
+<li><strong>恢复点由三部分组成：</strong> source 位置、operator snapshot 和 channel state。channel state 可以为空，但不能漏记。（5.1）</li>
+<li><strong>Barrier 与记录同序流动，aligned checkpoint 靠等待让 channel state 为空。</strong> 拥堵时，这段等待就是排在 barrier 前的积压。（5.2）</li>
+<li><strong>Unaligned checkpoint 用保存在途数据换更少的等待。</strong> 它减少形成 cut 前的排队，但增加写入和恢复的 I/O；两种方式都不改变流水线的长期处理能力。（5.2）</li>
+<li><strong>各引擎划分恢复进度的方式不同，慢的环节也不同。</strong> Flink 等 barrier 和持久化，RisingWave 区分 barrier 与 checkpoint，Spark 等的是 batch 完成。（5.3）</li>
+</ul>
+<p><strong>前提</strong></p>
+<ul>
+<li>任务 A 从消息队列读取并清洗订单，再发给任务 B；B 结合另一条流里的商户变更做 join。</li>
+<li>流水线无环，各 channel 保持 FIFO。</li>
+</ul>
+<h2 id="贯穿例子一笔在途的订单">贯穿例子：一笔在途的订单<a class="headerlink" href="#贯穿例子一笔在途的订单" title="Permanent link">&para;</a></h2>
+<p>A 把订单分区 offset 42 的记录清洗成 <code>x</code>，发给 B。<code>x</code> 已经发出，还没到 B。如果这时分别保存两边的 state，重启后 <code>x</code> 该由 source 重读、由 A 重发，还是由 B 继续处理？</p>
 <table>
 <thead>
 <tr>
 <th>纳入 snapshot 的动作</th>
-<th>一致性与恢复结果</th>
+<th>一致吗</th>
+<th>恢复结果</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td>A 已发送，B 尚未接收</td>
-<td>cut 一致，但 <code>x</code> 是 in-flight data。若只保存两边的本地 state，A 从 offset 43 续读，B 就会漏掉 <code>x</code>。</td>
+<td>一致</td>
+<td><code>x</code> 是在途数据（in-flight data）。若只保存两边的本地 state，A 从 offset 43 续读，B 就漏掉了 <code>x</code>。</td>
 </tr>
 <tr>
 <td>B 已接收，A 尚未发送</td>
-<td>cut 不一致。B 的 state 有了 <code>x</code> 的效果，A 却可能从 offset 42 重读。另存一份 <code>x</code> 不能修正这个因果矛盾。</td>
+<td>不一致</td>
+<td>B 的 state 里已有 <code>x</code> 的效果，A 却可能从 offset 42 重读。另存一份 <code>x</code> 也修正不了这个因果矛盾。</td>
 </tr>
 </tbody>
 </table>
-<p>因此，恢复点必须让系统能找回三部分信息：</p>
+<p>第一行说明恢复点要记下在途数据（5.1）；第二行说明边界本身必须一致（5.1）。之后的问题是：作业不停，怎样划出这样的边界（5.2）？</p>
+<h2 id="51-consistent-snapshot-与恢复边界">5.1 Consistent Snapshot 与恢复边界<a class="headerlink" href="#51-consistent-snapshot-与恢复边界" title="Permanent link">&para;</a></h2>
+<p><strong>一次 cut 为每个 task 划一条边界：从开始到边界的所有操作都纳入 snapshot。</strong> 各 task 的边界不必落在同一个墙钟时刻。</p>
+<p><strong>Consistent cut 的条件：如果纳入了一次接收，就必须纳入对应的发送。</strong> 这是 <a href="https://lamport.azurewebsites.net/pubs/chandy.pdf">Chandy–Lamport distributed snapshot</a> 的基本一致性条件在消息传递上的含义。例子的第二行违反了这一条。</p>
+<p><strong>满足条件后，恢复点还要能找回三部分信息：</strong></p>
 <ol>
 <li><strong>Source positions</strong>：各输入从哪里续读。</li>
 <li><strong>Operator snapshots</strong>：各 operator 已经处理到什么状态。</li>
-<li><strong>Channel state</strong>：跨过 cut、已经发出但尚未被接收端处理的数据。可以为空，但不能漏记。</li>
+<li><strong>Channel state</strong>：跨过 cut、已经发出但尚未被接收端处理的数据。可以为空，但不能漏记。例子的第一行就是漏记了它。</li>
 </ol>
-<p>最简单的实现是暂停输入、排空所有 channel，再保存本地 state。它用停顿换来空的 channel state。实际系统通常在继续处理数据的同时协调 cut，等整个 checkpoint 完成后才把它作为恢复点。</p>
-<h2 id="52-barrier-alignment-与-in-flight-data">5.2 Barrier Alignment 与 In-Flight Data<a class="headerlink" href="#52-barrier-alignment-与-in-flight-data" title="Permanent link">&para;</a></h2>
-<p><strong>Barrier</strong> 是一条携带 checkpoint ID 的控制消息。对于无环流水线，若各 channel 保持 FIFO，可以把 barrier 与记录放在同一顺序中：barrier 之前的记录属于本轮，之后的记录不纳入本轮。每个 task 等齐同一 ID 的 barrier，才确定本轮的 state 边界。</p>
-<p>下图展示 B 收到两路 barrier 的先后顺序：</p>
+<p><strong>最简单的正确基线：暂停输入、排空所有 channel，再保存本地 state。</strong> 它用停顿换来空的 channel state。实际系统通常在继续处理数据的同时协调 cut，等整个 checkpoint 完成后才把它作为恢复点。</p>
+<h2 id="52-拥堵中的快照barrier-alignment-与-unaligned-checkpoint">5.2 拥堵中的快照：Barrier Alignment 与 Unaligned Checkpoint<a class="headerlink" href="#52-拥堵中的快照barrier-alignment-与-unaligned-checkpoint" title="Permanent link">&para;</a></h2>
+<p><strong>Barrier 是一条携带 checkpoint ID 的控制消息，它和记录排在同一个顺序里。</strong> 在 FIFO channel 上，barrier 之前的记录属于本轮，之后的不纳入本轮。每个 task 等齐同一 ID 的 barrier，才确定本轮的 state 边界。</p>
+<p>下图是 B 收到两路 barrier 的先后顺序：</p>
 <div class="mermaid">sequenceDiagram
     participant A as Order Stream
     participant M as Merchant Stream
@@ -124,14 +151,22 @@
     M-&gt;&gt;B: Barrier 前的商户变更
     M-&gt;&gt;B: Barrier 7
     Note right of B: 确定本轮 state 边界</div>
-<p><strong>Alignment 只暂停已经到达 barrier 的那一路。</strong> <code>x</code> 若在 Barrier 7 前发出，B 必须先处理它才能读到同一 channel 的 Barrier 7；若在其后，则不纳入本轮。这样，aligned checkpoint 不必保存本轮的 in-flight data。网络 buffer 可以还有数据，只是那些数据不属于本轮的 channel state。</p>
-<p><strong>Unaligned checkpoint 改变的是等待与保存的分工。</strong> 它允许 barrier 越过 buffer；没有被接收端 state 吸收、又属于本轮的数据要随 checkpoint 保存。<a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/ops/state/checkpointing_under_backpressure/">Flink 的文档</a>比较了两种方式在 backpressure 下的取舍。</p>
+<p><strong>Alignment 只暂停已经到达 barrier 的那一路。</strong></p>
 <ul>
-<li><strong>Aligned</strong>：假设 B 收到订单侧 Barrier 7 时，商户侧还有 12,000 条变更排在 Barrier 7 前面。若处理速率稳定为每秒 2,000 条，仅清掉这段积压就要 6 秒。</li>
-<li><strong>Unaligned</strong>：少等的是形成 cut 之前的排队时间，不保证整个 checkpoint 恰好快 6 秒。需要额外写入 channel state，恢复时还要读回。若瓶颈本来就在 checkpoint storage，增加 I/O 未必划算。</li>
+<li><strong><code>x</code> 在 Barrier 7 之前发出</strong>：B 必须先处理它，才能读到同一 channel 上的 Barrier 7。</li>
+<li><strong><code>x</code> 在 Barrier 7 之后发出</strong>：不纳入本轮。</li>
 </ul>
-<p>两种方案都不改变流水线的长期处理能力。第 12 章再用观测数据区分 barrier 传播慢、alignment 慢和持久化慢。</p>
+<p>所以 aligned checkpoint 不必保存本轮的在途数据。网络 buffer 里可以还有数据，只是它们不属于本轮的 channel state。</p>
+<p><strong>拥堵时，alignment 要等排在 barrier 前面的积压。</strong> 假设 B 收到订单侧 Barrier 7 时，商户侧还有 12,000 条变更排在 Barrier 7 前面。处理速率稳定在每秒 2,000 条，仅清掉这段积压就要 6 秒。</p>
+<p><strong>Unaligned checkpoint 改变的是等待与保存的分工。</strong> 它允许 barrier 越过 buffer；属于本轮、又还没被接收端 state 吸收的数据，要随 checkpoint 保存。<a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/ops/state/checkpointing_under_backpressure/">Flink 的文档</a>比较了两种方式在 backpressure 下的取舍。</p>
+<ul>
+<li><strong>少等的是什么</strong>：形成 cut 之前的排队时间。不保证整个 checkpoint 恰好快 6 秒。</li>
+<li><strong>多付的是什么</strong>：额外写入 channel state，恢复时还要读回。瓶颈本来就在 checkpoint storage 时，增加 I/O 未必划算。</li>
+<li><strong>不变的是什么</strong>：两种方式都不改变流水线的长期处理能力。</li>
+</ul>
+<p>怎样用观测数据区分 barrier 传播慢、alignment 慢和持久化慢，见<a href="../12-%E7%8A%B6%E6%80%81%E5%A2%9E%E9%95%BF%E4%B8%8ECheckpoint/">第 12 章</a>。</p>
 <h2 id="53-checkpoint-coordination-的引擎对照">5.3 Checkpoint Coordination 的引擎对照<a class="headerlink" href="#53-checkpoint-coordination-的引擎对照" title="Permanent link">&para;</a></h2>
+<p><strong>三个引擎都要协调输入进度与 state，但等待落在不同环节。</strong></p>
 <table>
 <thead>
 <tr>
@@ -143,46 +178,60 @@
 <tbody>
 <tr>
 <td><a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/concepts/stateful-stream-processing/#checkpointing">Flink 2.3</a></td>
-<td>让 barrier 沿常驻流水线传播，协调 source positions 与 operator snapshots。</td>
-<td>Barrier 传播、alignment 或 state 持久化。</td>
+<td>barrier 沿常驻流水线传播，协调 source positions 与 operator snapshots</td>
+<td>barrier 传播、alignment、state 持久化</td>
 </tr>
 <tr>
 <td><a href="https://docs.risingwave.com/get-started/architecture">RisingWave</a></td>
-<td>通过 barrier 协调 state 更新；<a href="https://docs.risingwave.com/reference/data-persistence">持久化文档</a>区分 barrier 与 checkpoint，checkpoint 还要等相关 state 持久化。</td>
-<td>Barrier 推进与 object storage 持久化是不同的等待。不能据此把 Flink 的 unaligned 机制套到 RisingWave。</td>
+<td>通过 barrier 协调 state 更新；checkpoint 还要等相关 state 持久化</td>
+<td>barrier 推进与 object storage 持久化是两种等待</td>
 </tr>
 <tr>
-<td><a href="https://spark.apache.org/docs/4.0.2/streaming/apis-on-dataframes-and-datasets.html#recovering-from-failures-with-checkpointing">Spark Structured Streaming 4.0.2</a> 默认 micro-batch</td>
-<td>按 batch 划定输入范围，保存有状态计算的进度。<a href="https://spark.apache.org/docs/4.0.2/streaming/performance-tips.html">Offset log 与 commit log</a>分别记录要处理的输入位置和已完成的 batch。</td>
-<td>Offset log 有记录不代表 batch 已完成；慢 task 会拖住 batch，不是在等同一个 barrier 对齐。</td>
+<td><a href="https://spark.apache.org/docs/4.0.2/streaming/apis-on-dataframes-and-datasets.html#recovering-from-failures-with-checkpointing">Spark Structured Streaming 4.0.2</a>（默认 micro-batch）</td>
+<td>按 batch 划定输入范围，保存有状态计算的进度</td>
+<td>慢 task 拖住 batch，不是在等 barrier 对齐</td>
 </tr>
 </tbody>
 </table>
-<p><a href="https://storm.apache.org/releases/current/Guaranteeing-message-processing.html">Storm 的基础 ack 机制</a>则追踪一条输入派生的消息是否都处理完成，失败时可请求重放。它解决的是单条输入的处理确认，不等同于保存一份全局一致的 state。</p>
+<ul>
+<li><strong>RisingWave</strong>：<a href="https://docs.risingwave.com/reference/data-persistence">持久化文档</a>区分 barrier 与 checkpoint。不能据此把 Flink 的 unaligned 机制套到 RisingWave 上。</li>
+<li><strong>Spark</strong>：<a href="https://spark.apache.org/docs/4.0.2/streaming/performance-tips.html">Offset log 与 commit log</a>分别记录要处理的输入位置和已完成的 batch。offset log 有记录，不代表 batch 已完成。</li>
+<li><strong>可作为对照</strong>：<a href="https://storm.apache.org/releases/current/Guaranteeing-message-processing.html">Storm 的基础 ack 机制</a>追踪一条输入派生的消息是否都处理完成，失败时可请求重放。它解决的是单条输入的处理确认，不等于保存一份全局一致的 state。</li>
+</ul>
+<h2 id="小结">小结<a class="headerlink" href="#小结" title="Permanent link">&para;</a></h2>
+<p>回到开头的问题：</p>
+<ul>
+<li><strong>怎样的恢复点才算一致</strong>：cut 满足「纳入接收就纳入发送」，并且同时记下 source 位置、operator snapshot 和 channel state（5.1）。</li>
+<li><strong>作业不停，怎样划出边界</strong>：让 barrier 和记录同序流动，每个 task 等齐同一轮 barrier 后确定自己的边界（5.2）。</li>
+<li><strong>拥堵时要等什么</strong>：aligned 方式要等排在 barrier 前的积压。unaligned 方式少等这一段，代价是保存和读回在途数据（5.2）。不同引擎慢在不同环节（5.3）。</li>
+</ul>
+<p>回到例子：<code>x</code> 若在 Barrier 7 之前发出，aligned checkpoint 让 B 先处理它，channel state 为空；unaligned checkpoint 则把 <code>x</code> 随 checkpoint 保存。两种做法都不会让 <code>x</code> 丢失或被重复计入。</p>
+<p>有了恢复点，下一章讨论怎样从它接着算，以及换一个并行度时 state 怎样重新分配。</p>
 <h2 id="54-实现细节flink-23-checkpoint">5.4 实现细节：Flink 2.3 Checkpoint<a class="headerlink" href="#54-实现细节flink-23-checkpoint" title="Permanent link">&para;</a></h2>
 <p>下面沿用 Checkpoint 7，范围限定为 Flink 2.3 配置了 filesystem checkpoint storage 的作业。先看逻辑结构，再看落盘与完成时序。</p>
 <h3 id="541-checkpoint-metadata-与-state-handle">5.4.1 Checkpoint Metadata 与 State Handle<a class="headerlink" href="#541-checkpoint-metadata-与-state-handle" title="Permanent link">&para;</a></h3>
-<p><a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/ops/state/large_state_tuning/#task-local-recovery">Checkpoint coordinator</a> 收集各 task 提交的 <strong>state handles</strong>。Handle 描述恢复时怎样找到对应的 state，不是把每个 task 的 state 内容都汇总进 JobManager 内存。</p>
+<p><strong><a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/ops/state/large_state_tuning/#task-local-recovery">Checkpoint coordinator</a> 收集的是各 task 提交的 state handle，不是 state 内容本身。</strong> Handle 描述恢复时怎样找到对应的 state，不会把每个 task 的 state 都汇总进 JobManager 内存。</p>
 <ul>
-<li><strong>Checkpoint ID：</strong><code>7</code>。同一轮的各份 state 通过这个编号关联。</li>
-<li><strong>Source A 的 state：</strong>订单分区的下一读取位置为 <code>43</code>。它是 source 要恢复的进度，并非所有 connector 都共用一个顶层 offset 字段。</li>
-<li><strong>Join B 的 state：</strong>包含 B 已纳入本轮的商户状态。恢复时依据对应的 handles 找回 operator 各 subtask 的 state。</li>
-<li><strong>Channel state：</strong>若 <code>x</code> 在 cut 处仍在途中，unaligned checkpoint 还要保留含 <code>x</code> 的 buffer 数据。Aligned 示例没有这一项。</li>
+<li><strong>Checkpoint ID</strong>：<code>7</code>。同一轮的各份 state 通过这个编号关联。</li>
+<li><strong>Source A 的 state</strong>：订单分区的下一读取位置为 <code>43</code>。这是 source 要恢复的进度，并非所有 connector 都共用一个顶层 offset 字段。</li>
+<li><strong>Join B 的 state</strong>：包含 B 已纳入本轮的商户状态。恢复时依据对应的 handle 找回 operator 各 subtask 的 state。</li>
+<li><strong>Channel state</strong>：若 <code>x</code> 在 cut 处仍在途中，unaligned checkpoint 还要保留含 <code>x</code> 的 buffer 数据。aligned 示例没有这一项。</li>
 </ul>
 <p>这是恢复所需信息的结构示意，不是 <code>_metadata</code> 的二进制字段表。</p>
 <h3 id="542-checkpoint-storage-与文件复用">5.4.2 Checkpoint Storage 与文件复用<a class="headerlink" href="#542-checkpoint-storage-与文件复用" title="Permanent link">&para;</a></h3>
-<p><a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/ops/state/checkpoints/#directory-structure">Flink 的目录结构</a>将单次 checkpoint 的 metadata 与可能跨 checkpoint 复用的 state 分开。例如 <code>chk-7/_metadata</code> 是该次 metadata 文件，<code>shared/</code> 里的 state 文件可以被多次 checkpoint 引用。目录结构不是公开 API。</p>
-<p>以 <a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/ops/state/state_backends/#incremental-checkpoints">RocksDB incremental checkpoint</a> 为例：若 Checkpoint 7 能复用一份已上传的 state 文件，就只需上传新产生或无法复用的部分。但恢复仍需要 Checkpoint 7 引用的完整 state 集合，而不只是本次新增的文件。<strong>本次上传量不等于恢复所需的数据量。</strong></p>
+<p><strong><a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/ops/state/checkpoints/#directory-structure">Flink 的目录结构</a>把单次 checkpoint 的 metadata 与可跨 checkpoint 复用的 state 分开。</strong> 例如 <code>chk-7/_metadata</code> 是该次的 metadata 文件，<code>shared/</code> 里的 state 文件可以被多次 checkpoint 引用。目录结构不是公开 API。</p>
+<p><strong>本次上传量不等于恢复所需的数据量。</strong> 以 <a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/ops/state/state_backends/#incremental-checkpoints">RocksDB incremental checkpoint</a> 为例：Checkpoint 7 能复用一份已上传的 state 文件时，只需上传新产生或无法复用的部分；但恢复仍需要 Checkpoint 7 引用的完整 state 集合。</p>
 <h3 id="543-channel-state-与恢复顺序">5.4.3 Channel State 与恢复顺序<a class="headerlink" href="#543-channel-state-与恢复顺序" title="Permanent link">&para;</a></h3>
-<p>Flink 的 <a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/deployment/memory/network_mem_tuning/">network buffer</a>位于传输的发送端和接收端。Unaligned checkpoint 保存的是被本轮捕获的 buffer 数据，而不是把所有写入过网络的数据再保存一遍。</p>
-<p>在 <code>x</code> 的例子里，source 已保存下一位置 <code>43</code>，B 的 operator snapshot 不含 <code>x</code>。因此恢复时必须先让保存的 <code>x</code> 从原有的 channel 继续进入计算，再处理来自上游的新数据；既不能丢掉 <code>x</code>，也不能同时把 source 位置倒回 <code>42</code> 再送一遍。<a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/concepts/stateful-stream-processing/#unaligned-recovery">Flink 的 unaligned recovery 文档</a>说明了这项顺序保证。</p>
+<p><strong>Unaligned checkpoint 只保存被本轮捕获的 buffer 数据</strong>，不会把所有写入过网络的数据再存一遍。Flink 的 <a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/deployment/memory/network_mem_tuning/">network buffer</a> 位于传输的发送端和接收端。</p>
+<p><strong>恢复时，先放回保存的在途数据，再处理新数据。</strong> 在 <code>x</code> 的例子里，source 已保存下一位置 <code>43</code>，B 的 operator snapshot 不含 <code>x</code>。所以恢复时必须先让保存的 <code>x</code> 从原 channel 进入计算，再处理上游的新数据：既不能丢掉 <code>x</code>，也不能把 source 位置倒回 <code>42</code> 再送一遍。<a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/concepts/stateful-stream-processing/#unaligned-recovery">Flink 的 unaligned recovery 文档</a>说明了这项顺序保证。</p>
 <h3 id="544-checkpoint-completion-与恢复点选择">5.4.4 Checkpoint Completion 与恢复点选择<a class="headerlink" href="#544-checkpoint-completion-与恢复点选择" title="Permanent link">&para;</a></h3>
+<p><strong>一轮 checkpoint 要走完三步才算完成：</strong></p>
 <ol>
-<li><strong>确定边界</strong>：task 遇到本轮 barrier 后，按 checkpoint 模式确定要保存的 state；本地边界已经确定，不代表文件已经写完。</li>
-<li><strong>持久化并确认</strong>：需要参与的 task 保存 state，将成功确认与 state handles 交给 coordinator。</li>
-<li><strong>登记完成</strong>：coordinator 收齐确认后定稿 metadata，将这次 checkpoint 登记为 completed。单个 task 写完文件，或者先看到一份新文件，都不意味着整轮已经完成。</li>
+<li><strong>确定边界</strong>：task 遇到本轮 barrier 后，按 checkpoint 模式确定要保存的 state。本地边界确定了，不代表文件已经写完。</li>
+<li><strong>持久化并确认</strong>：参与的 task 保存 state，把成功确认和 state handle 交给 coordinator。</li>
+<li><strong>登记完成</strong>：coordinator 收齐确认后定稿 metadata，把这次 checkpoint 登记为 completed。单个 task 写完文件，或者先出现了一份新文件，都不代表整轮已经完成。</li>
 </ol>
-<p>若 Checkpoint 6 已完成，Checkpoint 7 仍缺一个 task 的确认，此时故障恢复用的是 6，不把 7 已写好的片段拼进去。即使 7 已完成，也不能据此断定外部 sink 已提交；那个边界留到<a href="../07-%E5%A4%96%E9%83%A8%E5%8F%AF%E8%A7%81%E7%BB%93%E6%9E%9C/">第 7 章</a>。</p>
+<p><strong>恢复只用已完成的 checkpoint。</strong> 若 Checkpoint 6 已完成、Checkpoint 7 仍缺一个 task 的确认，故障恢复用的是 6，不会把 7 已写好的片段拼进去。即使 7 已完成，也不能据此断定外部 sink 已提交，那个边界见<a href="../07-%E5%A4%96%E9%83%A8%E5%8F%AF%E8%A7%81%E7%BB%93%E6%9E%9C/">第 7 章</a>。</p>
 <p><a href="../00-%E5%BA%8F%E7%AB%A0/#全书总览">全书总览</a> · <a href="../04-%E8%83%8C%E5%8E%8B%E4%B8%8E%E6%B5%81%E9%87%8F%E6%8E%A7%E5%88%B6/">上一章：背压与流量控制</a> · <a href="../06-%E6%81%A2%E5%A4%8D%E4%B8%8E%E6%89%A9%E5%AE%B9/">下一章：恢复与扩容</a></p></div>
             </div>
         </div>

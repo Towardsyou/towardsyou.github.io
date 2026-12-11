@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="zh_Hans_CN" data-bs-theme="light">
+    <head>
+        <meta charset="utf-8">
+        <meta http-equiv="X-UA-Compatible" content="IE=edge">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        
+        
+        <link rel="canonical" href="https://towardsyou.github.io/books/table-formats/10-%E5%8E%86%E5%8F%B2%E8%AF%BB%E4%B8%8D%E5%88%B0%E4%B8%8E%E6%96%87%E4%BB%B6%E7%BC%BA%E5%A4%B1/">
+        <link rel="shortcut icon" href="../../img/favicon.ico">
+        <title>10 · 历史版本读不到，清理后文件缺失 - Towardsyou 的书架</title>
+        <link href="../../css/bootstrap.min.css" rel="stylesheet">
+        <link href="../../css/fontawesome.min.css" rel="stylesheet">
+        <link href="../../css/brands.min.css" rel="stylesheet">
+        <link href="../../css/solid.min.css" rel="stylesheet">
+        <link href="../../css/v4-font-face.min.css" rel="stylesheet">
+        <link href="../../css/base.css" rel="stylesheet"> 
+    </head>
+
+    <body>
+        <div class="navbar fixed-top navbar-expand-lg navbar-dark bg-primary">
+            <div class="container">
+                <a class="navbar-brand" href="../..">Towardsyou 的书架</a>
+                <!-- Expander button -->
+                <button type="button" class="navbar-toggler" data-bs-toggle="collapse" data-bs-target="#navbar-collapse" aria-controls="navbar-collapse" aria-expanded="false" aria-label="Toggle navigation">
+                    <span class="navbar-toggler-icon"></span>
+                </button>
+
+                <!-- Expanded navigation -->
+                <div id="navbar-collapse" class="navbar-collapse collapse">
+
+                    <ul class="nav navbar-nav ms-md-auto">
+                        <li class="nav-item">
+                            <a href="#" class="nav-link" data-bs-toggle="modal" data-bs-target="#mkdocs_search_modal">
+                                <i class="fa fa-search"></i> 搜索
+                            </a>
+                        </li>
+                            <li class="nav-item">
+                                <a href="https://github.com/Towardsyou/practice/edit/master/docs/table-formats/10-历史读不到与文件缺失.md" class="nav-link">在Towardsyou/practice上编辑
+                                    </a>
+                            </li>
+                    </ul>
+                </div>
+            </div>
+        </div>
+
+        <div class="container">
+            <div class="row">
+                    <div class="col-md-3"><div class="navbar-expand-md bs-sidebar hidden-print affix" role="complementary">
+    <div class="navbar-header">
+        <button type="button" class="navbar-toggler collapsed" data-bs-toggle="collapse" data-bs-target="#toc-collapse" title="目录">
+            <span class="fa fa-angle-down"></span>
+        </button>
+    </div>
+
+    
+    <div id="toc-collapse" class="navbar-collapse collapse card bg-body-tertiary">
+        <ul class="nav flex-column">
+            
+            <li class="nav-item" data-bs-level="1"><a href="#10-历史版本读不到清理后文件缺失" class="nav-link">10 · 历史版本读不到，清理后文件缺失</a>
+              <ul class="nav flex-column">
+            <li class="nav-item" data-bs-level="2"><a href="#止损与定位" class="nav-link">止损与定位</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#区分三种清理依据" class="nav-link">区分三种清理依据</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#恢复验收与重新开放清理" class="nav-link">恢复验收与重新开放清理</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+              </ul>
+            </li>
+        </ul>
+    </div>
+</div></div>
+                    <div class="col-md-9" role="main">
+
+<h1 id="10-历史版本读不到清理后文件缺失">10 · 历史版本读不到，清理后文件缺失<a class="headerlink" href="#10-历史版本读不到清理后文件缺失" title="Permanent link">&para;</a></h1>
+<p><a href="../00-%E5%BA%8F%E7%AB%A0/">全书目录</a> · <a href="../09-%E6%9F%A5%E8%AF%A2%E5%8F%98%E6%85%A2/">上一章</a></p>
+<p>昨天的报表明明记下了 <code>S_report</code>，今天按它复算却失败了。可能连版本都解析不出来，也可能解析成功、扫描到一半报文件缺失。<strong>能找到版本与能读取版本引用的文件是两道检查。</strong> 如果当前版本也失败，事故已不只是「历史不保留」。</p>
+<h2 id="止损与定位">止损与定位<a class="headerlink" href="#止损与定位" title="Permanent link">&para;</a></h2>
+<p>先暂停可疑的 snapshot expiration、orphan cleanup、<code>VACUUM</code> 或存储生命周期删除，防止影响扩大；若有长写入正在进行，不要在调查时顺手删除无引用对象。保留错误、查询所用身份、确切版本及失败对象引用、catalog 状态、清理记录和存储审计记录。不要为了让重跑通过而忽略缺失文件；成功返回但少算数据比显式失败更难发现。</p>
+<table>
+<thead>
+<tr>
+<th>观测</th>
+<th>要找的证据</th>
+<th>恢复方向</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>版本不存在；当前表可读</td>
+<td>先核对表身份、版本种类（snapshot ID 或 Delta version）、branch/tag，再查历史及过期记录</td>
+<td>只是读错表就修正引用；若版本确实已过期，只能用有效归档或独立恢复的备份复算</td>
+</tr>
+<tr>
+<td>版本仍可解析，扫描报对象不存在</td>
+<td>从版本沿 manifest/log 找到确切对象；核对对象路径、对象版本及删除审计，不只看 bucket 列表</td>
+<td>若能证明原路径下的原始对象版本，按恢复流程找回完整文件；否则从可验证备份恢复到隔离位置</td>
+</tr>
+<tr>
+<td>同一版本有时能读，或只有某个角色失败</td>
+<td>核对运行身份、权限、凭据有效期和加密密钥权限；用同等身份检查对象。缺少列表或读取权限时，不要把失败直接判成物理删除</td>
+<td>恢复正确访问路径和最小必要权限，再用生产查询身份复测</td>
+</tr>
+<tr>
+<td>当前版本也缺 data/delete/metadata 文件</td>
+<td>确认哪些已发布状态引用它，核对清理、外部删除或迁移时间线</td>
+<td>暂停发布可能扩大影响的写入或维护；需要时先恢复到隔离位置并对账，再决定如何恢复线上读取</td>
+</tr>
+</tbody>
+</table>
+<p>只找回一个 Parquet 文件，不等于找回一个表版本。Iceberg 还需要可用的 snapshot 引用、manifest 与适用的 delete files。把同名但不同内容的文件放回原位置会破坏 snapshot 的语义；position delete 甚至依赖文件路径和行的位置。无法证明对象等同、或缺少必要 metadata 时，不要手改 manifest，也不要指望 rollback 自动补齐对象。</p>
+<h2 id="区分三种清理依据">区分三种清理依据<a class="headerlink" href="#区分三种清理依据" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>Iceberg snapshot expiration</strong> 先移除不再保留的历史 snapshot，再按仍有效的引用确定哪些文件可以回收。当前或其他保留 snapshot 仍需要的文件不能因此删除。旧版本的 tag 还在才可能保护相应 snapshot；如果 tag 或 snapshot 已过期，事后延长保留不会凭空恢复已经删除的历史。<a href="https://iceberg.apache.org/spec/#snapshot-retention-policy">Iceberg Table Spec：Snapshot Retention Policy</a></li>
+<li><strong>Iceberg orphan cleanup</strong> 针对表所在位置里未被表 metadata 引用的文件，例如失败任务留下的文件。在进行中的 writer 刚上传、还没有 commit 时，它的文件也可能暂时不在已发布引用里。Iceberg 1.9.2 的 Spark <code>remove_orphan_files</code> 支持 <code>dry_run</code>，可先看清单；实际清理还需留出超过最大可能在途写入的保护时间，并核对路径 URI 的 scheme/authority 等匹配规则。快照保留和在途写入保护是两条独立约束。<a href="https://iceberg.apache.org/docs/1.9.2/maintenance/#delete-orphan-files">Iceberg 1.9.2：Delete orphan files</a> · <a href="https://iceberg.apache.org/docs/1.9.2/spark-procedures/#remove_orphan_files">Spark Procedures</a></li>
+<li><strong>Delta Lake 3.3.2</strong> 的 <code>VACUUM</code> 与 log cleanup 分开：即使能在历史里看到版本，执行过 <code>VACUUM</code> 也可能已回收那个版本需用的文件；反过来，对象还在也不代表可以重建已清理的 log 链。<code>DRY RUN</code> 可审阅候选，但不能替代核验长时间读取及最大可接受历史窗口。<a href="https://github.com/delta-io/delta/blob/v3.3.2/docs/source/delta-utility.md#remove-files-no-longer-referenced-by-a-delta-table">Delta：Remove files no longer referenced</a> · <a href="https://github.com/delta-io/delta/blob/v3.3.2/docs/source/delta-batch.md#data-retention">Data retention</a></li>
+</ul>
+<p>外部 bucket 生命周期规则不理解上述引用，不能用「文件已存在 30 天」代替「已无版本需要它」。例如一天很少更新的 base file 可能很老，却仍被当前 snapshot 引用。</p>
+<h2 id="恢复验收与重新开放清理">恢复验收与重新开放清理<a class="headerlink" href="#恢复验收与重新开放清理" title="Permanent link">&para;</a></h2>
+<p>先在隔离位置读出报表的原版本：同一窗口应有 100 笔已支付订单，并能复核明细；再在当前版本确认修正后的 95 与新提交都还在。检查服务角色和典型查询的 P95，而不只用管理员帐号验证一次。若原报表版本已不可恢复，记录具体的缺失范围；用今天的数据重算并标注为新口径结果，不要宣称复算出了昨天的报表。</p>
+<p>恢复后再启用清理：核验最老必保版本、最久在途写入与最大读者滞后；审阅 dry run 或候选清单，并在下一次清理之后读回必保版本。对长期承诺，定期从独立备份做恢复演练。<strong>Metadata 决定读什么，保留策略决定还能读什么；两者都需要用真实读取消除不确定性。</strong></p></div>
+            </div>
+        </div>
+
+        <footer class="col-md-12">
+            <hr>
+            <p>用<a href="https://www.mkdocs.org/">MkDocs</a>建立的文档。</p>
+        </footer>
+        <script src="../../js/bootstrap.bundle.min.js"></script>
+        <script>
+            var base_url = "../..",
+                shortcuts = {"help": 191, "next": 78, "previous": 80, "search": 83};
+        </script>
+        <script src="../../js/base.js"></script>
+        <script src="../../assets/mermaid.mjs" type="module"></script>
+        <script src="../../search/main.js"></script>
+
+        <div class="modal" id="mkdocs_search_modal" tabindex="-1" role="dialog" aria-labelledby="searchModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-lg">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h4 class="modal-title" id="searchModalLabel">搜索</h4>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="关闭"></button>
+            </div>
+            <div class="modal-body">
+                <p>从这里您可以搜索这些文档。在下面输入您需要搜索的内容。</p>
+                <form>
+                    <div class="form-group">
+                        <input type="search" class="form-control" placeholder="搜索..." id="mkdocs-search-query" title="在此输入搜索内容">
+                    </div>
+                </form>
+                <div id="mkdocs-search-results" data-no-results-text="没有搜索到结果"></div>
+            </div>
+            <div class="modal-footer">
+            </div>
+        </div>
+    </div>
+</div><div class="modal" id="mkdocs_keyboard_modal" tabindex="-1" role="dialog" aria-labelledby="keyboardModalLabel" aria-hidden="true">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h4 class="modal-title" id="keyboardModalLabel">键盘热键</h4>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="关闭"></button>
+            </div>
+            <div class="modal-body">
+              <table class="table">
+                <thead>
+                  <tr>
+                    <th style="width: 20%;">键</th>
+                    <th>动作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td class="help shortcut"><kbd>?</kbd></td>
+                    <td>打开这个帮助</td>
+                  </tr>
+                  <tr>
+                    <td class="next shortcut"><kbd>n</kbd></td>
+                    <td>下一页面</td>
+                  </tr>
+                  <tr>
+                    <td class="prev shortcut"><kbd>p</kbd></td>
+                    <td>上一页面</td>
+                  </tr>
+                  <tr>
+                    <td class="search shortcut"><kbd>s</kbd></td>
+                    <td>搜索</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="modal-footer">
+            </div>
+        </div>
+    </div>
+</div>
+
+    </body>
+</html>

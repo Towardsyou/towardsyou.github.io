@@ -59,19 +59,35 @@
             
             <li class="nav-item" data-bs-level="1"><a href="#第-9-章实时告警" class="nav-link">第 9 章｜实时告警</a>
               <ul class="nav flex-column">
-            <li class="nav-item" data-bs-level="2"><a href="#91-通知与归档契约" class="nav-link">9.1 通知与归档契约</a>
+            <li class="nav-item" data-bs-level="2"><a href="#贯穿例子一次迟到与一次故障" class="nav-link">贯穿例子：一次迟到与一次故障</a>
               <ul class="nav flex-column">
               </ul>
             </li>
-            <li class="nav-item" data-bs-level="2"><a href="#92-投递确认与限频" class="nav-link">9.2 投递确认与限频</a>
+            <li class="nav-item" data-bs-level="2"><a href="#91-早期通知与最终归档" class="nav-link">9.1 早期通知与最终归档</a>
               <ul class="nav flex-column">
               </ul>
             </li>
-            <li class="nav-item" data-bs-level="2"><a href="#93-引擎的结果交付方式" class="nav-link">9.3 引擎的结果交付方式</a>
+            <li class="nav-item" data-bs-level="2"><a href="#92-两级-idevent-id-与-alert-id" class="nav-link">9.2 两级 ID：Event ID 与 Alert ID</a>
               <ul class="nav flex-column">
               </ul>
             </li>
-            <li class="nav-item" data-bs-level="2"><a href="#94-验收与源端对账" class="nav-link">9.4 验收与源端对账</a>
+            <li class="nav-item" data-bs-level="2"><a href="#93-跨出引擎outbox-与投递确认" class="nav-link">9.3 跨出引擎：outbox 与投递确认</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#94-限频抑制与排队" class="nav-link">9.4 限频：抑制与排队</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#95-引擎对照首次命中何时出现" class="nav-link">9.5 引擎对照：首次命中何时出现</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#96-验收与对账" class="nav-link">9.6 验收与对账</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#小结" class="nav-link">小结</a>
               <ul class="nav flex-column">
               </ul>
             </li>
@@ -83,37 +99,218 @@
                     <div class="col-md-9" role="main">
 
 <h1 id="第-9-章实时告警">第 9 章｜实时告警<a class="headerlink" href="#第-9-章实时告警" title="Permanent link">&para;</a></h1>
-<p>风控要求同一账户五分钟内成功支付达到三笔就通知值班员。采用按 <code>event time</code> 划分的固定 <code>window</code>，以 UTC 整五分钟对齐，左闭右开；不是任意连续五分钟。账户 A 在 10:05:00 支付，属于下一窗，不会和 10:04:59 的支付凑成同一窗的三笔。以下时间均为 UTC，支付一旦计入就不撤销。此处按所属 window 是否仍开放决定是否接纳迟到数据。</p>
+<p>风控要求：同一账户五分钟内成功支付达到三笔，就通知值班员。看板上的数字可以覆盖修正，<strong>告警一旦发出就收不回来</strong>。迟到数据可能导致漏发，故障重放和网络超时可能导致重发，通知端太慢又会让告警失去时效。本章要回答：<strong>怎样让告警不漏、不重、不晚，并能在事后证明这一点？</strong></p>
+<p><strong>本章结论</strong></p>
+<ul>
+<li><strong>通知和归档是两份承诺。</strong> 计数只增不减时，开窗期间一过阈值就通知；收窗后再写入最终计数，且不再通知。（9.1）</li>
+<li><strong>两级 ID 分别消除两种重复。</strong> Event ID 防止同一笔支付被重复计数，Alert ID 防止同一次命中被重复告警。（9.2）</li>
+<li><strong>引擎的恢复保证止于引擎边界。</strong> 外部只生效一次，要靠 outbox 登记发送任务，再由接收端按 ID 确认投递或幂等处理。三个引擎决定首次命中何时出现，都不替你完成这一步。（9.3、9.5）</li>
+<li><strong>限频约束的是不同告警，不是重复告警。</strong> 要区分「按策略抑制」和「在队列等待」，并分别记账。（9.4）</li>
+<li><strong>验收要对到接收端。</strong> 内部告警表的行数证明不了值班员收到了几次。（9.6）</li>
+</ul>
+<p><strong>前提</strong></p>
+<ul>
+<li><strong>窗口</strong>：按 <code>event time</code> 划分的固定 <code>window</code>，以 UTC 整五分钟对齐，左闭右开，不是任意连续五分钟。账户 A 在 10:05:00 的支付属于下一窗，不会和 10:04:59 的支付凑成同一窗的三笔。</li>
+<li><strong>输入</strong>：支付一旦计入就不撤销，计数只增不减。</li>
+<li><strong>迟到数据</strong>：按所属 window 是否仍开放决定是否接纳。<code>watermark</code> 是用来判定何时收窗的事件时间进度（见<a href="../03-%E7%BB%93%E6%9E%9C%E6%97%B6%E6%9C%BA/">第 3 章</a>），本例在它推进到窗口结束时封窗。</li>
+<li><strong>时间</strong>：以下时间均为 UTC。</li>
+</ul>
+<h2 id="贯穿例子一次迟到与一次故障">贯穿例子：一次迟到与一次故障<a class="headerlink" href="#贯穿例子一次迟到与一次故障" title="Permanent link">&para;</a></h2>
+<p>账户 A 在 <code>[10:00, 10:05)</code> 内有三笔支付。下表按处理时刻排列，最后一列指向解决该问题的小节。</p>
+<table>
+<thead>
+<tr>
+<th>处理时刻</th>
+<th>发生了什么</th>
+<th>计数与状态</th>
+<th>暴露的问题</th>
+<th>见</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>10:01、10:03</td>
+<td>支付时间为 10:01、10:03 的 <code>e1</code>、<code>e2</code> 当分钟被处理</td>
+<td>计数 2；到 10:05 仍是 2</td>
+<td>—</td>
+<td>—</td>
+</tr>
+<tr>
+<td>10:06</td>
+<td>支付时间为 10:04 的 <code>e3</code> 迟到；watermark 停在 10:04，窗口仍开放</td>
+<td>计数 3，告警进入待发送队列</td>
+<td>窗口未关，现在能否通知？</td>
+<td>9.1</td>
+</tr>
+<tr>
+<td>10:06:01</td>
+<td>通知服务已把消息投递给值班员，但响应丢失；作业随后故障</td>
+<td>从计数为 2 的 checkpoint 恢复，重读 <code>e3</code>，又算出 3</td>
+<td>计数没错，值班员会不会收到第二条？</td>
+<td>9.2、9.3</td>
+</tr>
+<tr>
+<td>10:08</td>
+<td>watermark 推进到 10:05，按本例约定封窗</td>
+<td>归档计数为 3</td>
+<td>归档改变了状态，要不要再通知？</td>
+<td>9.1</td>
+</tr>
+<tr>
+<td>10:08 之后</td>
+<td>收到一笔支付时间为 10:02 的独立事件</td>
+<td>不改归档</td>
+<td>封窗后的数据怎么处理？</td>
+<td>9.1</td>
+</tr>
+</tbody>
+</table>
+<p>下图是一条告警从支付事件到值班员经过的环节。读图时关注边界：故障恢复只能把左侧回滚到 checkpoint，右侧已经发生的事不会跟着撤销。</p>
+<div class="mermaid">flowchart LR
+  subgraph E["引擎"]
+    S["支付事件"] --&gt; D["按 Event ID 去重&lt;br/&gt;窗口计数 state"]
+  end
+  subgraph T["内部存储（同一事务）"]
+    A["告警表&lt;br/&gt;Alert ID 唯一键"]
+    O["outbox&lt;br/&gt;发送任务"]
+  end
+  subgraph X["引擎外"]
+    P["发送端"] --&gt; R["通知服务 / 值班员"]
+  end
+  D --&gt; A
+  D --&gt; O
+  O --&gt; P</div>
+<p>每道边界都要单独挡住重复：state 里的重复由 Event ID 处理，重算产生的重复告警由告警表的 Alert ID 唯一键处理，发送端的重试由接收端的投递确认或幂等处理。</p>
+<h2 id="91-早期通知与最终归档">9.1 早期通知与最终归档<a class="headerlink" href="#91-早期通知与最终归档" title="Permanent link">&para;</a></h2>
+<p><strong>计数只增不减时，开窗期间一过阈值就可以通知，不必等收窗。</strong> 早期通知报告的是已观察到的命中，最终归档记录的是接收边界内的结果。两者时机不同，所以要分开记录。</p>
+<ul>
+<li><strong>首次命中</strong>：内部告警表写入一行，状态为 <code>pending</code>，同时登记发送任务。</li>
+<li><strong>收窗归档</strong>：写入最终计数，状态改为 <code>confirmed</code>。这里的 <code>confirmed</code> 是规则结果确认，不是投递确认。</li>
+<li><strong>归档不再通知</strong>：从 <code>pending</code> 变成 <code>confirmed</code> 不触发第二次通知。</li>
+</ul>
+<p>回到例子：10:06 计数达到 3 就发通知，不等 10:08 收窗；10:08 归档计数为 3，只更新告警表。</p>
+<p><strong>封窗后到达的数据不再改变结果。</strong> 10:08 之后到达、支付时间为 10:02 的独立事件，只记入超期数据记录供审计，不改在线归档，也不补发当班通知。</p>
+<p><strong>边界与例外</strong></p>
+<ul>
+<li><strong>输入允许撤销</strong>：早期命中可能失效。必须另约定纠正通知，或者延后到收窗再发送。</li>
+</ul>
+<h2 id="92-两级-idevent-id-与-alert-id">9.2 两级 ID：Event ID 与 Alert ID<a class="headerlink" href="#92-两级-idevent-id-与-alert-id" title="Permanent link">&para;</a></h2>
+<p><strong>重复有两种：同一笔支付被计了两次，以及同一次命中被告警了两次。</strong> 两级 ID 分别处理，不能互相替代。</p>
+<ul>
+<li><strong>Event ID</strong>：源端为同一笔支付成功事件稳定分配的标识，例如由来源命名空间和支付成功流水号组成。</li>
+<li>重试、重发或重放都不换 ID，也不改支付时间。</li>
+<li>计数前先按 ID 去重。若源端重发的 <code>e3</code> 进入已经计到 3 的 state，计数仍是 3。</li>
+<li>去重记录至少保留到该窗不再接收事件为止。清理之后，仍须拒绝已封窗的数据，不能让重放重新开窗。</li>
+<li><strong>Alert ID</strong>：由规则标识、<code>rule version</code>、<code>account</code> 和 <code>window</code> 边界组成，不含处理时间或运行批次。</li>
+<li>规则版本按窗口确定，恢复时沿用原版本。</li>
+<li>内部告警表以 Alert ID 为唯一键。重放可以重算命中，但不能新建发送任务，也不能把已归档的行退回 <code>pending</code>。</li>
+</ul>
+<p>回到例子：10:06:01 故障后，作业从计数为 2 的 checkpoint 恢复，重读 <code>e3</code> 又算出 3。这是正确的重算，三笔支付没有变成四笔。问题出在告警上：如果 ID 含处理时间，重算会生成新 ID 和新的发送任务，值班员就可能收到第二条通知。Alert ID 固定后，这次重算只会命中告警表里已有的那一行。</p>
+<h2 id="93-跨出引擎outbox-与投递确认">9.3 跨出引擎：outbox 与投递确认<a class="headerlink" href="#93-跨出引擎outbox-与投递确认" title="Permanent link">&para;</a></h2>
+<p><strong>引擎能回到 checkpoint，外部通知服务不会跟着回滚。</strong> 要让通知在外部只生效一次，需要两步：先在内部可靠地登记发送任务，再让投递结果可以确认或幂等。<a href="../07-%E5%A4%96%E9%83%A8%E5%8F%AF%E8%A7%81%E7%BB%93%E6%9E%9C/">第 7 章</a>讲过的幂等写入和事务提交，在这里落到通知链路上。</p>
+<p><strong>outbox 是与业务记录写在同一事务里的待发送任务表。</strong> 首次命中时，在同一事务中写入告警记录与发送任务，提交后再由发送端投递。</p>
+<ul>
+<li><strong>它保证的</strong>：不会出现「告警已入表，但任务没登记」的缝隙。</li>
+<li><strong>它不保证的</strong>：外部发送不在事务内，仍可能失败或结果未知。</li>
+<li><strong>上游也要有恢复保证</strong>：若写告警表的事务没有提交，计算进度不能把这条命中当成已交付，恢复后必须还能重试。</li>
+</ul>
+<p><strong>响应丢失后，发送端只知道结果未知。</strong> 直接放弃可能漏发，盲目重试可能重发。因此通知边界至少要满足一条：</p>
+<ul>
+<li><strong>能按稳定 ID 确认投递</strong>：发送端可以按 Alert ID 查询这条通知是否已经送达。</li>
+<li><strong>能在实际生效的一侧按 ID 幂等处理</strong>：接收方持久保存幂等结果，重试沿用原键并取回原回执。保留期要覆盖重试和恢复周期。</li>
+</ul>
+<p>回到例子：10:06:01 响应丢失后，发送端用同一个 Alert ID 重试；接收端识别出这条已经投递，返回原回执，值班员只收到一条通知。</p>
+<p><strong>边界与例外</strong></p>
+<ul>
+<li><strong>多个投递目标</strong>：按 <code>Alert ID + 渠道 + 目标</code> 分别跟踪。本例只有一个目标。</li>
+<li><strong>回执只证明请求已入队</strong>：不能当成已投递。</li>
+<li><strong>既查不到确切结果，也不支持幂等</strong>：就不能承诺外部 exactly-once。</li>
+</ul>
+<h2 id="94-限频抑制与排队">9.4 限频：抑制与排队<a class="headerlink" href="#94-限频抑制与排队" title="Permanent link">&para;</a></h2>
+<p><strong>去重消除同一次告警的重复，限频约束的是不同告警。</strong> 同一账户在相邻两个 window 都命中，会产生两个 Alert ID，两条都是真实命中。</p>
+<p>业务限制通知频率时，两次命中都要归档，并区分两种处理：</p>
+<ul>
+<li><strong>按策略抑制</strong>：不发送。这会降低单条通知的覆盖率。</li>
+<li><strong>在队列等待</strong>：延后发送。这保留了通知机会，但会增加 <code>backlog</code>（积压的待发送任务）和等待时间。</li>
+</ul>
+<p><strong>通知端持续比命中速率慢时，只加队列不能解决吞吐缺口。</strong></p>
+<ul>
+<li><strong>观测</strong>：同时看队列深度和最老任务的年龄；只看深度，发现不了少量任务长期卡住。</li>
+<li><strong>过期处理</strong>：明确过期通知是转人工，还是记为过期；不要把它记为发送成功。</li>
+</ul>
+<h2 id="95-引擎对照首次命中何时出现">9.5 引擎对照：首次命中何时出现<a class="headerlink" href="#95-引擎对照首次命中何时出现" title="Permanent link">&para;</a></h2>
+<p>三个主案例都能在窗口关闭前产生首次命中，区别在于何时产生、收窗结果怎么出，以及对外交付停在哪里。</p>
+<table>
+<thead>
+<tr>
+<th>引擎</th>
+<th>首次命中</th>
+<th>收窗结果</th>
+<th>对外交付</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Flink 2.3</td>
+<td>每条事件到达时更新按键 state，首次达标即产生</td>
+<td><code>event-time timer</code> 触发收窗</td>
+<td>取决于 sink 的提交与恢复边界</td>
+</tr>
+<tr>
+<td>Spark Structured Streaming 4.0.2</td>
+<td><code>Update</code> 模式，在 <code>micro-batch</code> 输出时判断</td>
+<td><code>Append</code> 模式，收窗后输出</td>
+<td><code>foreachBatch</code> 默认 at-least-once</td>
+</tr>
+<tr>
+<td>RisingWave</td>
+<td><code>TUMBLE</code> + <code>HAVING</code> 持续维护命中结果</td>
+<td>收窗输出是另一种契约</td>
+<td>内部可查结果；外发需另接通知链路</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li><strong>Flink</strong>：<a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/dev/datastream/operators/process_function/">按键处理与 timer</a>允许逐条判断，但逐条判断不等于逐条对外可见，还要计入 <a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/connectors/datastream/guarantees/">sink 的提交与恢复边界</a>。</li>
+<li><strong>Spark</strong>：在默认的 <code>micro-batch</code> 下，对带 watermark 的聚合用 <code>Update</code> 模式读出每批的变化并判断是否达标；只用 <code>Append</code> 输出最终聚合，则要等收窗。<a href="https://spark.apache.org/docs/4.0.2/streaming/apis-on-dataframes-and-datasets.html#using-foreach-and-foreachbatch"><code>foreachBatch</code> 默认是 at-least-once</a>；即使按 <code>batchId</code> 消除了批次重试，跨批次的同一告警仍要靠业务 Alert ID 识别。</li>
+<li><strong>RisingWave</strong>：<a href="https://docs.risingwave.com/get-started/use-cases#monitoring-and-alerting">告警示例</a>适合把内部可查结果作为交付边界，<a href="https://docs.risingwave.com/processing/emit-on-window-close">收窗输出</a>则是另一种契约。物化视图里出现一行，不代表值班员收到了通知。</li>
+</ul>
+<p>可作为对照：如果规则改为「某段时间内没有后续事件」，<a href="https://siddhi.io/en/v5.1/docs/query-guide/#pattern">Siddhi 的 non-occurrence pattern</a> 提供了一种不同于计数阈值的表达方式。</p>
+<h2 id="96-验收与对账">9.6 验收与对账<a class="headerlink" href="#96-验收与对账" title="Permanent link">&para;</a></h2>
+<p><strong>只看内部告警表的行数，不能验收通知。</strong> 验收和对账都要对到接收端。</p>
+<p><strong>上线前的验收用例</strong></p>
 <ol>
-<li><code>e1</code>、<code>e2</code> 的支付时间是 10:01、10:03，均在当分钟被处理。10:05 时，<code>[10:00, 10:05)</code> 的计数仍是 2。到 10:06，支付时间为 10:04 的 <code>e3</code> 才到；此时 <code>watermark</code>（用来判定何时收窗的事件时间进度）还停在 10:04，窗口仍开放。计数从 2 变成 3，告警立即进入待发送队列。</li>
-<li>10:06:01，通知服务已把消息投递给值班员，但响应丢了。作业随后故障，从计数为 2 的 <code>checkpoint</code> 恢复，重读 <code>e3</code>，又算出 3。三笔支付没有变成四笔，但如果重新生成告警 ID，值班员可能收到第二条通知。</li>
-<li>10:08，<code>watermark</code> 推进到 10:05，按本例约定封窗，归档计数为 3。若再收到一笔支付时间为 10:02 的独立事件，只记入超期数据记录供审计，不改在线归档，也不补发当班通知。</li>
+<li><strong>章首序列</strong>：重放后最终计数仍为 3，内部告警只有一行，有幂等投递契约的接收端只生效一次。</li>
+<li><strong>窗口边界</strong>：支付恰好落在窗口边界上；封窗之后才凑够三笔。</li>
+<li><strong>投递失败</strong>：响应丢失后重试。</li>
+<li><strong>限频</strong>：分别验证抑制和排队。</li>
 </ol>
-<h2 id="91-通知与归档契约">9.1 通知与归档契约<a class="headerlink" href="#91-通知与归档契约" title="Permanent link">&para;</a></h2>
-<p><strong>早期通知报告已观察到的命中，最终归档记录接收边界内的结果。</strong> 对只增不减的计数，开窗期间一过阈值就可以通知，不必等收窗。内部告警表在首次命中时记为 <code>pending</code>，收窗后写入最终计数并改为 <code>confirmed</code>；归档状态变化不触发第二次通知。这里的 <code>confirmed</code> 是规则结果确认，不是投递确认。若输入允许撤销，早期命中则可能失效，必须另约定纠正通知或延后发送。</p>
-<p>两级 ID 对应两种重复：</p>
+<p><strong>上线后的对账</strong></p>
 <ul>
-<li><strong>Event ID</strong> 由源端为同一笔支付成功事件稳定分配，例如由来源命名空间和支付成功流水号组成；重试、重发或重放不换 ID，也不改支付时间。计数前先按 ID 去重：若 <code>e3</code> 再次进入已经计到 3 的 state，计数仍是 3。去重记录至少保留到不再接收该窗的事件；清理后仍须拒绝已封窗的数据，不能让重放重新开窗。</li>
-<li><strong>Alert ID</strong> 由规则标识、<code>rule version</code>、<code>account</code> 和 <code>window</code> 边界组成，不含处理时间或运行批次。规则版本按窗口确定，恢复时沿用原版本。内部告警表以此为唯一键；重放可以重算命中，但不能新建发送任务，也不能把已归档的行退回 <code>pending</code>。</li>
+<li><strong>漏报与重报</strong>：从源端支付流水，按同一规则、窗口和接收边界算出应命中的 Alert ID；先对内部告警表，再对接收端的实际投递记录。</li>
+<li>接收边界要用当时的输入顺序和收窗记录还原，不能按今天查得到的支付时间倒推。</li>
+<li>对到期应通知的 ID 统计未投递比例，对已投递的 ID 统计多次生效比例。</li>
+<li>超期事件、策略抑制和投递结果未知要单列。重试次数不等于重报次数。</li>
+<li><strong>及时性</strong>：对使计数达标的那笔事件，记录它被源端发布、被处理、告警入队、接收端确认投递的时刻。</li>
+<li>分别看各段耗时和端到端耗时的 p95。</li>
+<li>再看从支付发生到发布的耗时，避免把源端延迟藏在指标之外。</li>
+<li><strong>缺告警时的调查顺序</strong>：</li>
+<li>用 Event ID 对照支付流水与消息记录，核对支付时间、发布时间、分区与 offset。</li>
+<li>区分源端未发、已发未读、读到时已封窗。</li>
+<li>若输入已齐，再查去重、窗口归属与规则版本。</li>
+<li>若内部已命中但外部未达，沿 outbox、限频记录和回执继续查。</li>
 </ul>
-<h2 id="92-投递确认与限频">9.2 投递确认与限频<a class="headerlink" href="#92-投递确认与限频" title="Permanent link">&para;</a></h2>
-<p>用 <strong>outbox</strong> 把待发送任务持久化：首次命中时，在同一事务中写入告警记录与发送任务，提交后再由发送端投递。这样不会留下「告警已入表，但任务没登记」的缝隙；它不把外部发送也纳入事务。计算到告警表也要有恢复保证：若该事务未提交，计算进度不能把这条命中当成已交付，恢复后必须还能重试。</p>
-<p>响应丢失后，发送端只知道结果未知。直接放弃可能漏发，盲目重试可能重发。<strong>通知边界要能按稳定 ID 确认投递，或在实际生效的一侧按 ID 幂等处理。</strong> 本例只有一个投递目标；若有多个目标，按 <code>Alert ID + 渠道 + 目标</code> 分别跟踪。接收方若持久保存幂等结果，重试应沿用原键并取回原回执，保留期要覆盖重试和恢复周期。若回执只证明请求已入队，就不能当成已投递；若既不能查明确切结果，也不支持幂等，就不能承诺外部 exactly-once。</p>
-<p><strong>去重消除同一次告警的重复，限频则会约束不同告警。</strong> 同一账户在相邻两个 window 都命中，会产生两个 ID。若业务限制通知频率，仍需归档两次命中，并区分「按策略抑制」与「在队列等待」。抑制会降低单条通知的覆盖率；延后保留覆盖机会，却会增加 <code>backlog</code> 和等待时间。通知端持续比命中速率慢时，只加队列不能解决吞吐缺口。要同时看队列深度和最老任务年龄，并明确过期通知是转人工还是记录为过期，不把它记为发送成功。</p>
-<h2 id="93-引擎的结果交付方式">9.3 引擎的结果交付方式<a class="headerlink" href="#93-引擎的结果交付方式" title="Permanent link">&para;</a></h2>
+<h2 id="小结">小结<a class="headerlink" href="#小结" title="Permanent link">&para;</a></h2>
+<p>回到开头的问题：怎样让告警不漏、不重、不晚，并能证明这一点。</p>
 <ul>
-<li><strong>Flink 2.3</strong> 的<a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/dev/datastream/operators/process_function/">按键处理与 timer</a>允许在每条事件到达时更新账户 state，首次达标就产生待发结果，再由 <code>event-time timer</code> 收窗。逐条判断不等于逐条对外可见；还要计入 <a href="https://nightlies.apache.org/flink/flink-docs-release-2.3/docs/connectors/datastream/guarantees/">sink 的提交与恢复边界</a>。</li>
-<li><strong>Spark Structured Streaming 4.0.2</strong> 在默认 <code>micro-batch</code> 下，可从有 watermark 的聚合读出 <code>Update</code> 模式的变化，在批次输出时判断是否达标；若只用 <code>Append</code> 输出最终聚合，则要等收窗。 <a href="https://spark.apache.org/docs/4.0.2/streaming/apis-on-dataframes-and-datasets.html#using-foreach-and-foreachbatch"><code>foreachBatch</code> 默认是 at-least-once</a>；即使按 <code>batchId</code> 消除批次重试，也仍要用业务 <code>Alert ID</code> 标识跨批次的同一告警。</li>
-<li><strong>RisingWave</strong> 的<a href="https://docs.risingwave.com/get-started/use-cases#monitoring-and-alerting">告警示例</a>用 <code>TUMBLE</code> 和 <code>HAVING</code> 持续维护命中结果，适合把内部可查结果作为交付边界；<a href="https://docs.risingwave.com/processing/emit-on-window-close">收窗输出</a>是另一种契约。物化视图里出现一行，不代表值班员收到了通知。规则若改为「某段时间没有后续事件」，<a href="https://siddhi.io/en/v5.1/docs/query-guide/#pattern">Siddhi 的 non-occurrence pattern</a>提供了不同于计数阈值的表达方式。</li>
+<li><strong>不漏</strong>：窗口开放期间，迟到的 <code>e3</code> 照常计入并立即触发通知（9.1）。命中之后，告警记录和发送任务在同一事务中写入，不会出现「已命中但没登记」的情况（9.3）。</li>
+<li><strong>不重</strong>：重复要在三道边界上分别处理。Event ID 挡住同一笔支付的重复计数，Alert ID 挡住重算产生的新告警（9.2），投递确认或接收端幂等挡住发送端的重试（9.3）。这三层缺一不可。选哪个引擎主要影响首次命中何时出现，外部只通知一次仍要靠后两层自己设计（9.5）。</li>
+<li><strong>不晚</strong>：一过阈值就通知，不等收窗（9.1）。通知端吞吐不足时，排队只是推迟，要分清抑制与等待，并盯住最老任务的年龄（9.4）。</li>
+<li><strong>可证明</strong>：验收和对账都对到接收端，并单列超期、抑制和结果未知（9.6）。</li>
 </ul>
-<h2 id="94-验收与源端对账">9.4 验收与源端对账<a class="headerlink" href="#94-验收与源端对账" title="Permanent link">&para;</a></h2>
-<p>把章首序列做成验收用例：重放后最终计数仍为 3，内部告警只有一行，有幂等投递契约的接收端只生效一次。再分别验证恰好踩窗边界、封窗后才够三笔、响应丢失后重试，以及限频造成的抑制和排队；只看内部行数不能验收通知。</p>
-<ul>
-<li><strong>漏报与重报：</strong> 从源端支付流水按同一规则、窗口和接收边界算出应命中的 ID，先对内部告警表，再对接收端的实际投递记录。接收边界要用当时的输入顺序和收窗记录还原，不能只按今天查得到的支付时间倒推。对到期应通知的 ID 统计未投递比例，对已投递的 ID 统计多次生效比例；单列超期事件、策略抑制和投递结果未知，重试次数不等于重报次数。</li>
-<li><strong>及时性：</strong> 记录使计数达标的事件何时被源端发布、何时被处理、告警何时入队、接收端何时确认投递，分别看各段耗时和端到端耗时的 p95。再看从支付发生到发布的耗时，避免把源端延迟藏在指标之外。</li>
-<li><strong>源端调查：</strong> 缺告警时，先用 Event ID 对照支付流水与消息记录，核对支付时间、发布时间、分区与 offset。区分源端未发、已发未读、读到时已封窗；若输入已齐，再查去重、窗口归属与规则版本。内部已命中但外部未达，则沿 outbox、限频记录和回执继续查。</li>
-</ul>
-<p><a href="../00-%E5%BA%8F%E7%AB%A0/#全书总览">全书总览</a> · <a href="../08-%E5%AE%9E%E6%97%B6%E7%9C%8B%E6%9D%BF/">上一章：实时看板</a> · <a href="../10-%E5%AE%9E%E6%97%B6ETL%E4%B8%8E%E5%85%A5%E6%B9%96/">下一章：实时 ETL 与入湖</a></p></div>
+<p>章首例子里的三个时刻各有归属：10:06 的迟到由窗口仍开放时的早期通知处理，10:06:01 的故障与响应丢失由 Alert ID 加投递确认处理，10:08 的封窗只归档、不再通知。</p>
+<p>告警关心的是「一次命中只通知一次」。下一章的入湖则要让持续写入的数据不漏不重，还要处理数据库快照与增量变更的接续、历史回填，以及维表关联时取哪个版本。</p>
+<p><a href="../00-%E5%BA%8F%E7%AB%A0/#全书总览">全书总览</a> · <a href="../part-02-%E5%BA%94%E7%94%A8%E7%AF%87%E5%BA%8F%E7%AB%A0/">应用篇序章</a> · <a href="../08-%E5%AE%9E%E6%97%B6%E7%9C%8B%E6%9D%BF/">上一章：实时看板</a> · <a href="../10-%E5%AE%9E%E6%97%B6ETL%E4%B8%8E%E5%85%A5%E6%B9%96/">下一章：实时 ETL 与入湖</a></p></div>
             </div>
         </div>
 

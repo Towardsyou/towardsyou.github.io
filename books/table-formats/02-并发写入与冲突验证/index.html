@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="zh_Hans_CN" data-bs-theme="light">
+    <head>
+        <meta charset="utf-8">
+        <meta http-equiv="X-UA-Compatible" content="IE=edge">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        
+        
+        <link rel="canonical" href="https://towardsyou.github.io/books/table-formats/02-%E5%B9%B6%E5%8F%91%E5%86%99%E5%85%A5%E4%B8%8E%E5%86%B2%E7%AA%81%E9%AA%8C%E8%AF%81/">
+        <link rel="shortcut icon" href="../../img/favicon.ico">
+        <title>02 · 并发写入与冲突验证 - Towardsyou 的书架</title>
+        <link href="../../css/bootstrap.min.css" rel="stylesheet">
+        <link href="../../css/fontawesome.min.css" rel="stylesheet">
+        <link href="../../css/brands.min.css" rel="stylesheet">
+        <link href="../../css/solid.min.css" rel="stylesheet">
+        <link href="../../css/v4-font-face.min.css" rel="stylesheet">
+        <link href="../../css/base.css" rel="stylesheet"> 
+    </head>
+
+    <body>
+        <div class="navbar fixed-top navbar-expand-lg navbar-dark bg-primary">
+            <div class="container">
+                <a class="navbar-brand" href="../..">Towardsyou 的书架</a>
+                <!-- Expander button -->
+                <button type="button" class="navbar-toggler" data-bs-toggle="collapse" data-bs-target="#navbar-collapse" aria-controls="navbar-collapse" aria-expanded="false" aria-label="Toggle navigation">
+                    <span class="navbar-toggler-icon"></span>
+                </button>
+
+                <!-- Expanded navigation -->
+                <div id="navbar-collapse" class="navbar-collapse collapse">
+
+                    <ul class="nav navbar-nav ms-md-auto">
+                        <li class="nav-item">
+                            <a href="#" class="nav-link" data-bs-toggle="modal" data-bs-target="#mkdocs_search_modal">
+                                <i class="fa fa-search"></i> 搜索
+                            </a>
+                        </li>
+                            <li class="nav-item">
+                                <a href="https://github.com/Towardsyou/practice/edit/master/docs/table-formats/02-并发写入与冲突验证.md" class="nav-link">在Towardsyou/practice上编辑
+                                    </a>
+                            </li>
+                    </ul>
+                </div>
+            </div>
+        </div>
+
+        <div class="container">
+            <div class="row">
+                    <div class="col-md-3"><div class="navbar-expand-md bs-sidebar hidden-print affix" role="complementary">
+    <div class="navbar-header">
+        <button type="button" class="navbar-toggler collapsed" data-bs-toggle="collapse" data-bs-target="#toc-collapse" title="目录">
+            <span class="fa fa-angle-down"></span>
+        </button>
+    </div>
+
+    
+    <div id="toc-collapse" class="navbar-collapse collapse card bg-body-tertiary">
+        <ul class="nav flex-column">
+            
+            <li class="nav-item" data-bs-level="1"><a href="#02-并发写入与冲突验证" class="nav-link">02 · 并发写入与冲突验证</a>
+              <ul class="nav flex-column">
+            <li class="nav-item" data-bs-level="2"><a href="#从同一个-base-开始" class="nav-link">从同一个 base 开始</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#文件重写与-predicate-冲突" class="nav-link">文件重写与 predicate 冲突</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#已失败与结果未知须分开" class="nav-link">已失败与结果未知须分开</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+              </ul>
+            </li>
+        </ul>
+    </div>
+</div></div>
+                    <div class="col-md-9" role="main">
+
+<h1 id="02-并发写入与冲突验证">02 · 并发写入与冲突验证<a class="headerlink" href="#02-并发写入与冲突验证" title="Permanent link">&para;</a></h1>
+<p><a href="../00-%E5%BA%8F%E7%AB%A0/">全书目录</a> · <a href="../01-%E6%96%87%E4%BB%B6%E4%B8%8E%E5%B7%B2%E5%8F%91%E5%B8%83%E7%89%88%E6%9C%AC/">上一章</a> · <a href="../03-%E6%89%AB%E6%8F%8F%E4%B8%8E%E6%BC%94%E8%BF%9B/">下一章：扫描规划、Partition 与 Schema Evolution</a></p>
+<p>两个 writer 同时打开 100 行的事件表：甲要追加 20 行，乙要追加互不重复的 30 行。两笔都成功后应有 <strong>150 行</strong>。如果二者各自生成清单，最后一个 writer 无条件覆写「当前清单」，表只会剩 120 或 130 行。<strong>发布必须原子，而且要验证操作仍可在当前版本上成立。</strong></p>
+<h2 id="从同一个-base-开始">从同一个 base 开始<a class="headerlink" href="#从同一个-base-开始" title="Permanent link">&para;</a></h2>
+<p>这类做法称为 <strong>optimistic concurrency control（OCC）</strong>：先做读取和写文件等工作，不长时间占住发布入口；到提交时验证假设。先用 Iceberg 的 metadata 引用手推：</p>
+<ol>
+<li>甲和乙都从 <code>S0</code> 开始，分别准备 20 行和 30 行的文件。这里两笔都是纯 append，不读取表的业务数据来决定写什么，也没有其他 metadata 变化。</li>
+<li>甲先发布 <code>S1</code>。乙以 <code>S0</code> 为 base 的切换不能再成功，否则会丢掉甲的 20 行。</li>
+<li>乙刷新到 <code>S1</code>，把自己的 append 合到当前状态，在新的 base 上再提交。只要适用条件没变，乙可以复用已经写好的数据文件，成功后得到 <code>S2</code>，其中有 150 行。</li>
+</ol>
+<p>这里有两个不同的失败点：<strong>发布入口竞争</strong>只表示 base 变了，操作有机会重新提交；<strong>业务或文件验证失败</strong>表示旧计划可能不再正确，不能只换一个 base 接着发布。Iceberg 的 <a href="https://iceberg.apache.org/spec/#optimistic-concurrency">Optimistic Concurrency</a> 与 <a href="https://iceberg.apache.org/spec/#commit-conflict-resolution-and-retry">Commit Conflict Resolution and Retry</a> 分别说明原子切换和操作重试的条件。</p>
+<h2 id="文件重写与-predicate-冲突">文件重写与 predicate 冲突<a class="headerlink" href="#文件重写与-predicate-冲突" title="Permanent link">&para;</a></h2>
+<p>换成订单表。<code>F0</code> 里有订单 42 和 43，两个 writer 都要用 Copy-on-Write 更新一笔订单：甲更新 42，乙更新 43，各自生成一个包含原来两笔订单的替换文件。甲先移除 <code>F0</code> 并发布替换文件。乙的旧计划若仍然生效：</p>
+<ul>
+<li>如果它试图替换甲的新文件，替换内容还带着 42 的旧值，就抹掉甲的更新。</li>
+<li>如果它只删已不存在的 <code>F0</code>、另挂上自己的替换文件，则可能留下两份逻辑相同的订单。</li>
+</ul>
+<p>所以 Iceberg 的 file replacement 要验证被替换的文件仍有效。即便两个 writer 改的业务 key 不同，共享一个待重写文件也可能冲突；乙需要从新状态重新定位并计算，而不是把旧文件重新登记。反过来，<strong>只检查旧文件没动也不够</strong>：一个基于「删除这个小时所有事件」的操作读取后，如果并发新增了该小时的文件，新的文件也可能影响操作承诺的结果。</p>
+<ul>
+<li>在 <strong>Iceberg 1.9.2</strong> 的 Spark 讨论中，<code>DELETE</code>、<code>UPDATE</code>、<code>MERGE INTO</code> 有各自的 isolation level 设置，默认 <code>serializable</code>，也可选 <code>snapshot</code>。例如对于以 predicate 决定更新范围的操作，要求 serializable 时要考虑并发新增的匹配数据；是否拒绝某个实际提交，要看操作、验证范围及集成。不要把 metadata 切换成功等同于业务 key 唯一，也不要把调低 isolation level 当作消除冲突的通用优化。<a href="https://iceberg.apache.org/docs/1.9.2/configuration/#write-properties">表行为配置</a></li>
+<li>在 <strong>Delta Lake 3.3.2</strong>，writer 也先准备文件，再根据其读取版本之后已提交的动作做校验。在支持的存储配置下，无读取依赖的纯 append 不等于需要读目标表的 <code>MERGE INTO</code>；后者可能因为别的写入在其读到的范围里增加文件而失败。能表达为不相交目标范围时，把这个条件明确交给操作；只把输入数据拆成两个批次，不代表两个操作不会读相同文件。<a href="https://github.com/delta-io/delta/blob/v3.3.2/docs/source/concurrency-control.md#write-conflicts">Delta 3.3.2：Concurrency control</a></li>
+</ul>
+<h2 id="已失败与结果未知须分开">已失败与结果未知须分开<a class="headerlink" href="#已失败与结果未知须分开" title="Permanent link">&para;</a></h2>
+<p>「条件更新被明确拒绝」与「请求发出后连接中断」不是同一种错误。后者既可能没提交，也可能已经成功但丢了响应；如果直接重发业务 append，上一章的 120 可能变成 140。Iceberg 1.9.2 有独立的 commit status check 重试设置，这与 base 竞争后的 commit retry 不同。<a href="https://iceberg.apache.org/docs/1.9.2/configuration/#table-behavior-properties">Iceberg 1.9.2：Table behavior properties</a></p>
+<p>操作上的安全次序是：先判定<strong>表提交是否发生</strong>，再判定<strong>源端输入是否已经应用</strong>，最后决定是否重试、重算或隔离那批输入。<a href="../08-%E5%B7%B2%E5%86%99%E5%85%A5%E4%BD%86%E6%9F%A5%E4%B8%8D%E5%88%B0/">第 8 章</a>给出检查证据。以上保证都局限在所讨论的单表和操作；两张表先后各自发布，不会自动变成一次跨表原子提交。</p></div>
+            </div>
+        </div>
+
+        <footer class="col-md-12">
+            <hr>
+            <p>用<a href="https://www.mkdocs.org/">MkDocs</a>建立的文档。</p>
+        </footer>
+        <script src="../../js/bootstrap.bundle.min.js"></script>
+        <script>
+            var base_url = "../..",
+                shortcuts = {"help": 191, "next": 78, "previous": 80, "search": 83};
+        </script>
+        <script src="../../js/base.js"></script>
+        <script src="../../assets/mermaid.mjs" type="module"></script>
+        <script src="../../search/main.js"></script>
+
+        <div class="modal" id="mkdocs_search_modal" tabindex="-1" role="dialog" aria-labelledby="searchModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-lg">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h4 class="modal-title" id="searchModalLabel">搜索</h4>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="关闭"></button>
+            </div>
+            <div class="modal-body">
+                <p>从这里您可以搜索这些文档。在下面输入您需要搜索的内容。</p>
+                <form>
+                    <div class="form-group">
+                        <input type="search" class="form-control" placeholder="搜索..." id="mkdocs-search-query" title="在此输入搜索内容">
+                    </div>
+                </form>
+                <div id="mkdocs-search-results" data-no-results-text="没有搜索到结果"></div>
+            </div>
+            <div class="modal-footer">
+            </div>
+        </div>
+    </div>
+</div><div class="modal" id="mkdocs_keyboard_modal" tabindex="-1" role="dialog" aria-labelledby="keyboardModalLabel" aria-hidden="true">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h4 class="modal-title" id="keyboardModalLabel">键盘热键</h4>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="关闭"></button>
+            </div>
+            <div class="modal-body">
+              <table class="table">
+                <thead>
+                  <tr>
+                    <th style="width: 20%;">键</th>
+                    <th>动作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td class="help shortcut"><kbd>?</kbd></td>
+                    <td>打开这个帮助</td>
+                  </tr>
+                  <tr>
+                    <td class="next shortcut"><kbd>n</kbd></td>
+                    <td>下一页面</td>
+                  </tr>
+                  <tr>
+                    <td class="prev shortcut"><kbd>p</kbd></td>
+                    <td>上一页面</td>
+                  </tr>
+                  <tr>
+                    <td class="search shortcut"><kbd>s</kbd></td>
+                    <td>搜索</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="modal-footer">
+            </div>
+        </div>
+    </div>
+</div>
+
+    </body>
+</html>

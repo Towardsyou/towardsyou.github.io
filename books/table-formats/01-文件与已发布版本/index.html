@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="zh_Hans_CN" data-bs-theme="light">
+    <head>
+        <meta charset="utf-8">
+        <meta http-equiv="X-UA-Compatible" content="IE=edge">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        
+        
+        <link rel="canonical" href="https://towardsyou.github.io/books/table-formats/01-%E6%96%87%E4%BB%B6%E4%B8%8E%E5%B7%B2%E5%8F%91%E5%B8%83%E7%89%88%E6%9C%AC/">
+        <link rel="shortcut icon" href="../../img/favicon.ico">
+        <title>01 · 文件、表与已发布版本 - Towardsyou 的书架</title>
+        <link href="../../css/bootstrap.min.css" rel="stylesheet">
+        <link href="../../css/fontawesome.min.css" rel="stylesheet">
+        <link href="../../css/brands.min.css" rel="stylesheet">
+        <link href="../../css/solid.min.css" rel="stylesheet">
+        <link href="../../css/v4-font-face.min.css" rel="stylesheet">
+        <link href="../../css/base.css" rel="stylesheet"> 
+    </head>
+
+    <body>
+        <div class="navbar fixed-top navbar-expand-lg navbar-dark bg-primary">
+            <div class="container">
+                <a class="navbar-brand" href="../..">Towardsyou 的书架</a>
+                <!-- Expander button -->
+                <button type="button" class="navbar-toggler" data-bs-toggle="collapse" data-bs-target="#navbar-collapse" aria-controls="navbar-collapse" aria-expanded="false" aria-label="Toggle navigation">
+                    <span class="navbar-toggler-icon"></span>
+                </button>
+
+                <!-- Expanded navigation -->
+                <div id="navbar-collapse" class="navbar-collapse collapse">
+
+                    <ul class="nav navbar-nav ms-md-auto">
+                        <li class="nav-item">
+                            <a href="#" class="nav-link" data-bs-toggle="modal" data-bs-target="#mkdocs_search_modal">
+                                <i class="fa fa-search"></i> 搜索
+                            </a>
+                        </li>
+                            <li class="nav-item">
+                                <a href="https://github.com/Towardsyou/practice/edit/master/docs/table-formats/01-文件与已发布版本.md" class="nav-link">在Towardsyou/practice上编辑
+                                    </a>
+                            </li>
+                    </ul>
+                </div>
+            </div>
+        </div>
+
+        <div class="container">
+            <div class="row">
+                    <div class="col-md-3"><div class="navbar-expand-md bs-sidebar hidden-print affix" role="complementary">
+    <div class="navbar-header">
+        <button type="button" class="navbar-toggler collapsed" data-bs-toggle="collapse" data-bs-target="#toc-collapse" title="目录">
+            <span class="fa fa-angle-down"></span>
+        </button>
+    </div>
+
+    
+    <div id="toc-collapse" class="navbar-collapse collapse card bg-body-tertiary">
+        <ul class="nav flex-column">
+            
+            <li class="nav-item" data-bs-level="1"><a href="#01-文件表与已发布版本" class="nav-link">01 · 文件、表与已发布版本</a>
+              <ul class="nav flex-column">
+            <li class="nav-item" data-bs-level="2"><a href="#表以已发布的-metadata-为准" class="nav-link">表以已发布的 metadata 为准</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#iceberg-把清单分层" class="nav-link">Iceberg 把清单分层</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#同一批数据的三种发布方式" class="nav-link">同一批数据的三种发布方式</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#保证不包括源端去重" class="nav-link">保证不包括源端去重</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+              </ul>
+            </li>
+        </ul>
+    </div>
+</div></div>
+                    <div class="col-md-9" role="main">
+
+<h1 id="01-文件表与已发布版本">01 · 文件、表与已发布版本<a class="headerlink" href="#01-文件表与已发布版本" title="Permanent link">&para;</a></h1>
+<p><a href="../00-%E5%BA%8F%E7%AB%A0/">全书目录</a> · <a href="../02-%E5%B9%B6%E5%8F%91%E5%86%99%E5%85%A5%E4%B8%8E%E5%86%B2%E7%AA%81%E9%AA%8C%E8%AF%81/">下一章：并发写入与冲突验证</a></p>
+<p>事件表有 100 行。Writer 上传了下一批的第一个 Parquet 文件，其中有 10 行，随后失败。对象存储里确实多了一个可读文件，但查询整张表仍应得到 <strong>100</strong>，不是 <strong>110</strong>。只有这一批的两个文件一起发布后，读到新版本的查询才得到 <strong>120</strong>。</p>
+<h2 id="表以已发布的-metadata-为准">表以已发布的 metadata 为准<a class="headerlink" href="#表以已发布的-metadata-为准" title="Permanent link">&para;</a></h2>
+<p>先设一个正确但低效的基线：用一张清单列出表中所有文件。每批先写完数据文件，再写好下一版清单，最后用一个原子操作发布清单。这里的「原子」指 reader 要么取得旧清单，要么取得完整的新清单，不会看到发布到一半的清单。</p>
+<table>
+<thead>
+<tr>
+<th>时点</th>
+<th>对象存储中的文件（简化）</th>
+<th>当前版本引用</th>
+<th>新查询的行数</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>批次开始前</td>
+<td><code>F0</code></td>
+<td><code>S0</code> 引用 <code>F0</code></td>
+<td>100</td>
+</tr>
+<tr>
+<td>上传 <code>F1</code> 后失败</td>
+<td><code>F0</code>、<code>F1</code></td>
+<td>仍是 <code>S0</code></td>
+<td>100</td>
+</tr>
+<tr>
+<td>两个批次文件就绪并成功发布</td>
+<td><code>F0</code>、<code>F1</code>、<code>F2</code></td>
+<td><code>S1</code> 引用三个文件</td>
+<td>120</td>
+</tr>
+</tbody>
+</table>
+<p>最后一行只表示一种合法的成功路径：writer 采用已经验证可用的 <code>F1</code>。真实重试也可能用新文件，留下原 <code>F1</code> 未被引用。是否属于表，看<strong>引用</strong>，不看文件名或上传时间。对于已经固定在 <code>S0</code> 的查询，<code>S1</code> 发布并不会中途改变它的输入。</p>
+<ul>
+<li><strong>Data file</strong> 保存行，通常是 Parquet 等不可原地修改的数据文件。</li>
+<li><strong>Snapshot</strong> 表示某一已提交的数据状态。<code>S0</code> 与 <code>S1</code> 都能引用 <code>F0</code>，不用复制这 100 行。</li>
+<li><strong>Commit</strong> 发布一次状态变化。这个例子发布了一个新 snapshot；更新 schema 等 metadata 也可以是一次 commit，却不一定产生新数据 snapshot。</li>
+</ul>
+<h2 id="iceberg-把清单分层">Iceberg 把清单分层<a class="headerlink" href="#iceberg-把清单分层" title="Permanent link">&para;</a></h2>
+<p>如果每增加一个文件就重写整张清单，成本会随表的文件数增长。Iceberg v2 把清单切成可复用的 <strong>manifest</strong>，并用 <strong>manifest list</strong> 标识某个 snapshot 使用哪些 manifest。下图只画一次普通 append，不画 delete files。</p>
+<div class="mermaid">flowchart LR
+    C[Current metadata reference] --&gt; T[Table metadata]
+    T --&gt; S0[Snapshot S0]
+    T --&gt; S1[Snapshot S1]
+    S0 --&gt; L0[Manifest list S0]
+    S1 --&gt; L1[Manifest list S1]
+    L0 --&gt; M0[Manifest A]
+    L1 --&gt; M0
+    L1 --&gt; M1[Manifest B]
+    M0 --&gt; F0[Data file F0]
+    M1 --&gt; F1[Data files F1 and F2]</div>
+<p><code>Table metadata</code> 还记录 schema、partition spec 与当前 snapshot 等信息。Writer 先让新数据和 metadata 可读，再原子切换 <strong>current metadata reference</strong>。对不少 catalog，这一步是带「当前引用仍是预期值」条件的更新，而不是在对象存储里找到时间最新的文件。Reader 从已发布的 metadata 出发，在选定的 snapshot 下按引用找到文件，不必把目录里每个对象都当成候选。图中 <code>F0</code> 被两个 snapshot 共享，不意味着它在一次查询里被算两遍。</p>
+<p>这是 Iceberg <a href="https://iceberg.apache.org/spec/#overview">规范的 v2 结构</a>；原子切换的一种实现见规范的 <a href="https://iceberg.apache.org/spec/#metastore-tables">Metastore Tables</a>。规范定义读取与发布协议；实现仍要求 catalog 和底层存储满足它的条件。</p>
+<h2 id="同一批数据的三种发布方式">同一批数据的三种发布方式<a class="headerlink" href="#同一批数据的三种发布方式" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>Iceberg</strong> 通过当前 table metadata 找到 <code>S1</code>，再沿 manifest list 和 manifest 找文件。一次 append 可以复用旧 manifest。</li>
+<li><strong>Delta Lake</strong> 在 transaction log 中原子新增一个版本，记录加入 <code>F1</code> 和 <code>F2</code>。Reader 从 checkpoint（如有）及之后的 log 重建目标版本看到的文件集。没有新 log 版本，上传文件不会让计数变成 110。<a href="https://github.com/delta-io/delta/blob/v3.3.2/PROTOCOL.md#delta-table-specification">Delta Lake 3.3.2 Transaction Protocol</a></li>
+<li><strong>Apache Hudi</strong> 用 timeline 记录动作及状态。以 CoW 表为例，query 根据已完成的动作选择 file slice，即一组文件在某个时点的版本；仅有 <code>INFLIGHT</code> 动作不会让新文件进入该次已提交读取。<a href="https://hudi.apache.org/docs/1.0.2/timeline/#state-transitions">Hudi 1.0.2：Timeline</a> · <a href="https://hudi.apache.org/docs/1.0.2/table_types/#copy-on-write-table">CoW 读取</a></li>
+</ul>
+<p>更换格式时，问题不是「哪个目录里文件更多」，而是 <strong>reader 以什么为发布证据，以及怎样找到目标状态</strong>。DuckLake 的<a href="https://duckdb.org/2025/05/27/ducklake">公开设计</a>还给出另一种选择：用 SQL database 存 table metadata，数据仍在文件中。它改变了状态存放和提交的位置，不改变读者应按已发布状态取数据的要求。</p>
+<h2 id="保证不包括源端去重">保证不包括源端去重<a class="headerlink" href="#保证不包括源端去重" title="Permanent link">&para;</a></h2>
+<p>若 writer 在发布 <code>S1</code> 后、收到成功响应前断连，reader 可能已经能看到 120，但 writer 还不知道结果。把原 20 行作为另一笔 append 盲目提交，表可以合法地变成 140。<strong>表版本原子发布，与同一输入只应用一次，是两个问题。</strong> 下一章先看并发与未知提交结果；第 6 章再用订单处理说明重放时如何维持业务正确性。</p></div>
+            </div>
+        </div>
+
+        <footer class="col-md-12">
+            <hr>
+            <p>用<a href="https://www.mkdocs.org/">MkDocs</a>建立的文档。</p>
+        </footer>
+        <script src="../../js/bootstrap.bundle.min.js"></script>
+        <script>
+            var base_url = "../..",
+                shortcuts = {"help": 191, "next": 78, "previous": 80, "search": 83};
+        </script>
+        <script src="../../js/base.js"></script>
+        <script src="../../assets/mermaid.mjs" type="module"></script>
+        <script src="../../search/main.js"></script>
+
+        <div class="modal" id="mkdocs_search_modal" tabindex="-1" role="dialog" aria-labelledby="searchModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-lg">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h4 class="modal-title" id="searchModalLabel">搜索</h4>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="关闭"></button>
+            </div>
+            <div class="modal-body">
+                <p>从这里您可以搜索这些文档。在下面输入您需要搜索的内容。</p>
+                <form>
+                    <div class="form-group">
+                        <input type="search" class="form-control" placeholder="搜索..." id="mkdocs-search-query" title="在此输入搜索内容">
+                    </div>
+                </form>
+                <div id="mkdocs-search-results" data-no-results-text="没有搜索到结果"></div>
+            </div>
+            <div class="modal-footer">
+            </div>
+        </div>
+    </div>
+</div><div class="modal" id="mkdocs_keyboard_modal" tabindex="-1" role="dialog" aria-labelledby="keyboardModalLabel" aria-hidden="true">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h4 class="modal-title" id="keyboardModalLabel">键盘热键</h4>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="关闭"></button>
+            </div>
+            <div class="modal-body">
+              <table class="table">
+                <thead>
+                  <tr>
+                    <th style="width: 20%;">键</th>
+                    <th>动作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td class="help shortcut"><kbd>?</kbd></td>
+                    <td>打开这个帮助</td>
+                  </tr>
+                  <tr>
+                    <td class="next shortcut"><kbd>n</kbd></td>
+                    <td>下一页面</td>
+                  </tr>
+                  <tr>
+                    <td class="prev shortcut"><kbd>p</kbd></td>
+                    <td>上一页面</td>
+                  </tr>
+                  <tr>
+                    <td class="search shortcut"><kbd>s</kbd></td>
+                    <td>搜索</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="modal-footer">
+            </div>
+        </div>
+    </div>
+</div>
+
+    </body>
+</html>

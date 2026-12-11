@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="zh_Hans_CN" data-bs-theme="light">
+    <head>
+        <meta charset="utf-8">
+        <meta http-equiv="X-UA-Compatible" content="IE=edge">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        
+        
+        <link rel="canonical" href="https://towardsyou.github.io/books/table-formats/07-%E6%8A%A5%E8%A1%A8%E5%A4%8D%E7%AE%97%E4%B8%8E%E5%8E%86%E5%8F%B2%E4%BF%9D%E7%95%99/">
+        <link rel="shortcut icon" href="../../img/favicon.ico">
+        <title>07 · 报表复算、修正与历史保留 - Towardsyou 的书架</title>
+        <link href="../../css/bootstrap.min.css" rel="stylesheet">
+        <link href="../../css/fontawesome.min.css" rel="stylesheet">
+        <link href="../../css/brands.min.css" rel="stylesheet">
+        <link href="../../css/solid.min.css" rel="stylesheet">
+        <link href="../../css/v4-font-face.min.css" rel="stylesheet">
+        <link href="../../css/base.css" rel="stylesheet"> 
+    </head>
+
+    <body>
+        <div class="navbar fixed-top navbar-expand-lg navbar-dark bg-primary">
+            <div class="container">
+                <a class="navbar-brand" href="../..">Towardsyou 的书架</a>
+                <!-- Expander button -->
+                <button type="button" class="navbar-toggler" data-bs-toggle="collapse" data-bs-target="#navbar-collapse" aria-controls="navbar-collapse" aria-expanded="false" aria-label="Toggle navigation">
+                    <span class="navbar-toggler-icon"></span>
+                </button>
+
+                <!-- Expanded navigation -->
+                <div id="navbar-collapse" class="navbar-collapse collapse">
+
+                    <ul class="nav navbar-nav ms-md-auto">
+                        <li class="nav-item">
+                            <a href="#" class="nav-link" data-bs-toggle="modal" data-bs-target="#mkdocs_search_modal">
+                                <i class="fa fa-search"></i> 搜索
+                            </a>
+                        </li>
+                            <li class="nav-item">
+                                <a href="https://github.com/Towardsyou/practice/edit/master/docs/table-formats/07-报表复算与历史保留.md" class="nav-link">在Towardsyou/practice上编辑
+                                    </a>
+                            </li>
+                    </ul>
+                </div>
+            </div>
+        </div>
+
+        <div class="container">
+            <div class="row">
+                    <div class="col-md-3"><div class="navbar-expand-md bs-sidebar hidden-print affix" role="complementary">
+    <div class="navbar-header">
+        <button type="button" class="navbar-toggler collapsed" data-bs-toggle="collapse" data-bs-target="#toc-collapse" title="目录">
+            <span class="fa fa-angle-down"></span>
+        </button>
+    </div>
+
+    
+    <div id="toc-collapse" class="navbar-collapse collapse card bg-body-tertiary">
+        <ul class="nav flex-column">
+            
+            <li class="nav-item" data-bs-level="1"><a href="#07-报表复算修正与历史保留" class="nav-link">07 · 报表复算、修正与历史保留</a>
+              <ul class="nav flex-column">
+            <li class="nav-item" data-bs-level="2"><a href="#让一份日报有明确的输入版本" class="nav-link">让一份日报有明确的输入版本</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#版本schema-与发布方式" class="nav-link">版本、schema 与发布方式</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#把-30-天变成可验证的承诺" class="nav-link">把 30 天变成可验证的承诺</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+              </ul>
+            </li>
+        </ul>
+    </div>
+</div></div>
+                    <div class="col-md-9" role="main">
+
+<h1 id="07-报表复算修正与历史保留">07 · 报表复算、修正与历史保留<a class="headerlink" href="#07-报表复算修正与历史保留" title="Permanent link">&para;</a></h1>
+<p><a href="../00-%E5%BA%8F%E7%AB%A0/">全书目录</a> · <a href="../06-CDC%E5%8E%BB%E9%87%8D%E9%A1%BA%E5%BA%8F%E4%B8%8E%E5%88%A0%E9%99%A4/">上一章</a> · <a href="../08-%E5%B7%B2%E5%86%99%E5%85%A5%E4%BD%86%E6%9F%A5%E4%B8%8D%E5%88%B0/">下一章：已写入但查不到、重跑后重复</a></p>
+<p>场景 C 的同一天日报有两个正确答案：<strong>按昨天发布时的输入复算是 100，按今天修正后的输入重算是 95。</strong> 它们不是两个业务日期，而是同一个日期窗口在两个不同数据版本上的结果。把昨天报告改成 95，会丢失昨天到底发布了什么；把整张线上表切回昨天，也会撤掉后来正确的数据。</p>
+<h2 id="让一份日报有明确的输入版本">让一份日报有明确的输入版本<a class="headerlink" href="#让一份日报有明确的输入版本" title="Permanent link">&para;</a></h2>
+<p>设 <code>S_report</code> 是报表读取时选择的 Iceberg snapshot，<code>S_fix</code> 是对 5 笔误标订单做完修正之后的 snapshot。这两个名字是示意标签，不是实际 snapshot ID。</p>
+<ol>
+<li>用 <code>S_report</code>、原业务日期窗口和原报表口径重新算。结果应是 100，5 个被误标的订单仍在这份已发布报表的明细中。</li>
+<li>在当前表上只修明确受影响的记录。检查写入期间这些订单是否还被 CDC 更新；确认修正和后续 CDC 的优先级，不能把修正混成源端 <code>revision</code>，也不能用昨天的旧行覆盖今天合法更新的其他列。</li>
+<li>用同一窗口读修正后的 <code>S_fix</code>。在例子约定没有其他影响此窗口的变化时，结果应是 95。核对减少的是已知的 5 个 key，控制组和其他日期未被误改，再检查当前读取仍能看到期间正常发布的订单。</li>
+</ol>
+<p>保存可复算的发布记录，不只抄下「昨天 09:00」：</p>
+<ul>
+<li>记录每张输入表的身份和版本；涉及 join 时锁定每个输入，不假设各表单独选择「昨天 09:00」等同于获得一次跨表原子快照。</li>
+<li>记录报表查询版本、业务窗口、时区和影响结果的外部字典或参数；固定任何原本随运行时间变化的输入。</li>
+<li>记录已发布的产物、关键总量和核对明细。版本能找出当时的数据，不会替你保存报表口径，也不是防止对象丢失的备份。</li>
+</ul>
+<h2 id="版本schema-与发布方式">版本、schema 与发布方式<a class="headerlink" href="#版本schema-与发布方式" title="Permanent link">&para;</a></h2>
+<p>在 <strong>Iceberg 1.9.2 + Spark 3.3 或更高版本</strong>的文档中，<code>VERSION AS OF</code> 可以选 snapshot ID 或 branch/tag 名称，<code>TIMESTAMP AS OF</code> 按表的历史选择 snapshot，不是给 <code>event_ts</code> 加过滤条件。按 snapshot ID 或 tag 读时使用该 snapshot 的 schema；查询 branch 则使用当前表 schema。想长期复算昨天的列名与口径时，不应把可移动的 branch head 当作一个固定的输入版本。<a href="https://iceberg.apache.org/docs/1.9.2/spark-queries/#time-travel">Iceberg：Time travel 与 schema selection</a></p>
+<p>对 Iceberg，可以用 <strong>tag</strong> 标记需要保留的报表 snapshot；一个 tag 指向一个 snapshot，有独立的引用保留策略，不能假设它保住所有中间版本。若修正影响大，也可在 <strong>branch</strong> 上预览并校验；发布时仍需确认主线有没有新提交。<code>fast_forward</code> 适用于主线能沿一致的谱系前进的情况，不是把两条各自前进的历史自动合并。<a href="https://iceberg.apache.org/docs/1.9.2/branching/#use-cases">Iceberg 1.9.2：Historical Tags 与 Audit Branch</a> · <a href="https://iceberg.apache.org/docs/1.9.2/spark-procedures/#fast_forward">Spark Procedures：fast_forward</a></p>
+<h2 id="把-30-天变成可验证的承诺">把 30 天变成可验证的承诺<a class="headerlink" href="#把-30-天变成可验证的承诺" title="Permanent link">&para;</a></h2>
+<p>先写清 30 天保留的是每天<strong>发布使用的版本</strong>，还是期间<strong>任意提交版本</strong>。若只是每天的发布点，给必要的 Iceberg snapshot 打 tag，通常比永久保留每分钟的 snapshot 更符合需求；还要留出调度和恢复余量，确保到期前这种引用仍然存在。若法规要求提前清除某类历史数据，保留和删除目标应由业务一起定，而不是各自启用自动作业。</p>
+<table>
+<thead>
+<tr>
+<th>格式</th>
+<th>要让历史仍可读，须保住什么</th>
+<th>定期核验</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Iceberg v2</td>
+<td>捕获要读的 snapshot，并确保它没有过期；仍保留可达的 metadata、data 和 delete files</td>
+<td>读取窗口最老的报表版本，核对 tag 指向、过期规则和实际结果</td>
+</tr>
+<tr>
+<td>Delta Lake 3.3.2</td>
+<td>能重建目标版本的 checkpoint/log 链和该版本所需的数据文件都在</td>
+<td>同时查 log retention 和 <code>VACUUM</code> 门槛；用旧版本真正执行一次查询</td>
+</tr>
+</tbody>
+</table>
+<p>Delta 的 log retention 与 deleted-file retention 是两个不同门槛，保住一个并不会保住另一个。Iceberg 的 tag 也只是表内引用，挡不住对象存储生命周期策略或外部误删。<a href="https://iceberg.apache.org/spec/#snapshot-retention-policy">Iceberg：Snapshot Retention Policy</a> · <a href="https://github.com/delta-io/delta/blob/v3.3.2/docs/source/delta-batch.md#data-retention">Delta Lake 3.3.2：Data retention</a></p>
+<p>如果必须在表的正常保留窗口之外复算，或要求即使表目录被破坏仍可恢复，就做独立、受保护且可验证读取的归档或备份。只要能展示昨天的结果，归档报表产物可能足够；若必须用当时输入重跑，就还要归档必要的数据和 metadata。不要用一个永久版本号冒充两者。</p></div>
+            </div>
+        </div>
+
+        <footer class="col-md-12">
+            <hr>
+            <p>用<a href="https://www.mkdocs.org/">MkDocs</a>建立的文档。</p>
+        </footer>
+        <script src="../../js/bootstrap.bundle.min.js"></script>
+        <script>
+            var base_url = "../..",
+                shortcuts = {"help": 191, "next": 78, "previous": 80, "search": 83};
+        </script>
+        <script src="../../js/base.js"></script>
+        <script src="../../assets/mermaid.mjs" type="module"></script>
+        <script src="../../search/main.js"></script>
+
+        <div class="modal" id="mkdocs_search_modal" tabindex="-1" role="dialog" aria-labelledby="searchModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-lg">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h4 class="modal-title" id="searchModalLabel">搜索</h4>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="关闭"></button>
+            </div>
+            <div class="modal-body">
+                <p>从这里您可以搜索这些文档。在下面输入您需要搜索的内容。</p>
+                <form>
+                    <div class="form-group">
+                        <input type="search" class="form-control" placeholder="搜索..." id="mkdocs-search-query" title="在此输入搜索内容">
+                    </div>
+                </form>
+                <div id="mkdocs-search-results" data-no-results-text="没有搜索到结果"></div>
+            </div>
+            <div class="modal-footer">
+            </div>
+        </div>
+    </div>
+</div><div class="modal" id="mkdocs_keyboard_modal" tabindex="-1" role="dialog" aria-labelledby="keyboardModalLabel" aria-hidden="true">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h4 class="modal-title" id="keyboardModalLabel">键盘热键</h4>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="关闭"></button>
+            </div>
+            <div class="modal-body">
+              <table class="table">
+                <thead>
+                  <tr>
+                    <th style="width: 20%;">键</th>
+                    <th>动作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td class="help shortcut"><kbd>?</kbd></td>
+                    <td>打开这个帮助</td>
+                  </tr>
+                  <tr>
+                    <td class="next shortcut"><kbd>n</kbd></td>
+                    <td>下一页面</td>
+                  </tr>
+                  <tr>
+                    <td class="prev shortcut"><kbd>p</kbd></td>
+                    <td>上一页面</td>
+                  </tr>
+                  <tr>
+                    <td class="search shortcut"><kbd>s</kbd></td>
+                    <td>搜索</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="modal-footer">
+            </div>
+        </div>
+    </div>
+</div>
+
+    </body>
+</html>

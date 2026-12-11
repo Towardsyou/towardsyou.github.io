@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="zh_Hans_CN" data-bs-theme="light">
+    <head>
+        <meta charset="utf-8">
+        <meta http-equiv="X-UA-Compatible" content="IE=edge">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        
+        
+        <link rel="canonical" href="https://towardsyou.github.io/books/table-formats/03-%E6%89%AB%E6%8F%8F%E4%B8%8E%E6%BC%94%E8%BF%9B/">
+        <link rel="shortcut icon" href="../../img/favicon.ico">
+        <title>03 · 扫描规划、Partition 与 Schema Evolution - Towardsyou 的书架</title>
+        <link href="../../css/bootstrap.min.css" rel="stylesheet">
+        <link href="../../css/fontawesome.min.css" rel="stylesheet">
+        <link href="../../css/brands.min.css" rel="stylesheet">
+        <link href="../../css/solid.min.css" rel="stylesheet">
+        <link href="../../css/v4-font-face.min.css" rel="stylesheet">
+        <link href="../../css/base.css" rel="stylesheet"> 
+    </head>
+
+    <body>
+        <div class="navbar fixed-top navbar-expand-lg navbar-dark bg-primary">
+            <div class="container">
+                <a class="navbar-brand" href="../..">Towardsyou 的书架</a>
+                <!-- Expander button -->
+                <button type="button" class="navbar-toggler" data-bs-toggle="collapse" data-bs-target="#navbar-collapse" aria-controls="navbar-collapse" aria-expanded="false" aria-label="Toggle navigation">
+                    <span class="navbar-toggler-icon"></span>
+                </button>
+
+                <!-- Expanded navigation -->
+                <div id="navbar-collapse" class="navbar-collapse collapse">
+
+                    <ul class="nav navbar-nav ms-md-auto">
+                        <li class="nav-item">
+                            <a href="#" class="nav-link" data-bs-toggle="modal" data-bs-target="#mkdocs_search_modal">
+                                <i class="fa fa-search"></i> 搜索
+                            </a>
+                        </li>
+                            <li class="nav-item">
+                                <a href="https://github.com/Towardsyou/practice/edit/master/docs/table-formats/03-扫描与演进.md" class="nav-link">在Towardsyou/practice上编辑
+                                    </a>
+                            </li>
+                    </ul>
+                </div>
+            </div>
+        </div>
+
+        <div class="container">
+            <div class="row">
+                    <div class="col-md-3"><div class="navbar-expand-md bs-sidebar hidden-print affix" role="complementary">
+    <div class="navbar-header">
+        <button type="button" class="navbar-toggler collapsed" data-bs-toggle="collapse" data-bs-target="#toc-collapse" title="目录">
+            <span class="fa fa-angle-down"></span>
+        </button>
+    </div>
+
+    
+    <div id="toc-collapse" class="navbar-collapse collapse card bg-body-tertiary">
+        <ul class="nav flex-column">
+            
+            <li class="nav-item" data-bs-level="1"><a href="#03-扫描规划partition-与-schema-evolution" class="nav-link">03 · 扫描规划、Partition 与 Schema Evolution</a>
+              <ul class="nav flex-column">
+            <li class="nav-item" data-bs-level="2"><a href="#从-table-metadata-缩小到行" class="nav-link">从 table metadata 缩小到行</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#partition-evolution-不等于历史重写" class="nav-link">Partition evolution 不等于历史重写</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+            <li class="nav-item" data-bs-level="2"><a href="#schema-evolution-靠字段身份不靠长得一样" class="nav-link">Schema evolution 靠字段身份，不靠长得一样</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+              </ul>
+            </li>
+        </ul>
+    </div>
+</div></div>
+                    <div class="col-md-9" role="main">
+
+<h1 id="03-扫描规划partition-与-schema-evolution">03 · 扫描规划、Partition 与 Schema Evolution<a class="headerlink" href="#03-扫描规划partition-与-schema-evolution" title="Permanent link">&para;</a></h1>
+<p><a href="../00-%E5%BA%8F%E7%AB%A0/">全书目录</a> · <a href="../02-%E5%B9%B6%E5%8F%91%E5%86%99%E5%85%A5%E4%B8%8E%E5%86%B2%E7%AA%81%E9%AA%8C%E8%AF%81/">上一章</a> · <a href="../04-%E6%9B%B4%E6%96%B0%E4%B8%8E%E5%88%A0%E9%99%A4%E7%9A%84%E7%89%A9%E7%90%86%E4%BB%A3%E4%BB%B7/">下一章：更新与删除的物理代价</a></p>
+<p>要从事件表读 5 月 3 日 <strong>[10:00, 11:00)</strong> 的事件。即使刚选定的 snapshot 引用了上万个文件，也不应该逐个打开才发现与该小时无关。<strong>Scan planning 的任务是找出可能命中的文件；它可以多保留候选，但不能误删候选。</strong> 最终哪些行命中，仍由查询条件决定。</p>
+<h2 id="从-table-metadata-缩小到行">从 table metadata 缩小到行<a class="headerlink" href="#从-table-metadata-缩小到行" title="Permanent link">&para;</a></h2>
+<p>假设时间都用 UTC，只有 <code>event_ts</code> 一个过滤条件，表最初按天 partition，后来改为按小时。一个 <strong>partition spec</strong> 描述怎样从行中的值算出 partition 值，例如将 <code>event_ts</code> 转为天。用四个文件手推：</p>
+<table>
+<thead>
+<tr>
+<th>文件</th>
+<th>写入时的 spec</th>
+<th>Partition 值</th>
+<th>已知的 <code>event_ts</code> 范围</th>
+<th>结论</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>F1</code></td>
+<td>day</td>
+<td>5 月 2 日</td>
+<td>无</td>
+<td>按 partition 排除</td>
+</tr>
+<tr>
+<td><code>F2</code></td>
+<td>day</td>
+<td>5 月 3 日</td>
+<td>08:04–09:58</td>
+<td>当天可能匹配，但按文件统计排除</td>
+</tr>
+<tr>
+<td><code>F3</code></td>
+<td>day</td>
+<td>5 月 3 日</td>
+<td>09:55–10:12</td>
+<td>保留；读取后还要过滤行</td>
+</tr>
+<tr>
+<td><code>F4</code></td>
+<td>hour</td>
+<td>5 月 3 日 11:00</td>
+<td>无</td>
+<td>按 partition 排除，11:00 是右侧开区间端点</td>
+</tr>
+</tbody>
+</table>
+<p>在 Iceberg v2 中，实际规划可以先用 manifest list 的 partition 摘要略过肯定不匹配的 manifest，再用 manifest 里的 partition 值和文件级统计缩小候选。文件格式内部还可以进一步缩小读取范围，例如 reader 利用 Parquet 的 row group metadata；这又是一个层次，不是 table format 保证每个 engine 都会做的事。</p>
+<p><code>F3</code> 不是「整个文件命中」，而是「无法排除」。如果 <code>F2</code> 没有可用的列统计，也应保留：<strong>未知不能当作不匹配</strong>。术语 <strong>inclusive projection</strong> 指由行条件推导一个不会漏掉匹配行的 partition 条件，例如把该小时范围投影到当天；它不替代原条件。<a href="https://iceberg.apache.org/spec/#scan-planning">Iceberg Table Spec：Scan Planning</a> · <a href="https://parquet.apache.org/docs/file-format/">Parquet：File Format</a></p>
+<h2 id="partition-evolution-不等于历史重写">Partition evolution 不等于历史重写<a class="headerlink" href="#partition-evolution-不等于历史重写" title="Permanent link">&para;</a></h2>
+<p>Iceberg 的 <strong>hidden partitioning</strong> 让查询写在 <code>event_ts</code> 上，不必知道布局列的名字。旧文件仍按 day spec 解读，新文件按 hour spec 解读。Planner 针对各自的 spec 推导条件，不能拿当前的 hour 条件去解释旧文件的 day 值。<a href="https://iceberg.apache.org/docs/1.9.2/evolution/#partition-evolution">Iceberg 1.9.2：Partition evolution</a></p>
+<p>结果可以保持正确，但两代文件的筛选效果不同：改成 hour 并不会立刻让旧的 <code>F3</code> 变成按小时布局。如果主要查询仍扫历史天，而历史文件的范围又很宽，是否重写旧数据是另一个成本决策。反过来，若每个小时数据很少，改细粒度可能让文件变碎。<a href="../05-%E9%AB%98%E9%A2%91Append%E4%B8%8E%E6%96%87%E4%BB%B6%E5%B8%83%E5%B1%80/">第 5 章</a>会把这两个代价放在同一负载下比较。</p>
+<h2 id="schema-evolution-靠字段身份不靠长得一样">Schema evolution 靠字段身份，不靠长得一样<a class="headerlink" href="#schema-evolution-靠字段身份不靠长得一样" title="Permanent link">&para;</a></h2>
+<p>假设 <code>event_ts</code> 的 <strong>field ID</strong> 是 7。将它改名为 <code>occurred_at</code>，字段身份仍是 7，旧文件中的值可以按同一身份读出。若先删除它、再新建一个也叫 <code>event_ts</code> 的字段，新字段会有新的 ID，不应悄悄把旧字段的数据填回来。字段 ID 保证的是正确解释，不意味着仍用旧列名的 SQL 会自动成功，也不意味着任意类型修改都合法。<a href="https://iceberg.apache.org/docs/1.9.2/evolution/#schema-evolution">Iceberg 1.9.2：Schema evolution</a></p>
+<ul>
+<li><strong>Delta Lake 对照。</strong> 它也能通过 log 中的文件统计做 data skipping；不能仅凭「两者都能跳文件」推断它们有相同的 partition evolution。文件列与逻辑列的映射则要看 Delta 的 <strong>column mapping</strong> 模式和协议要求，不能见到同名列就按 Iceberg 的 field ID 规则解释。<a href="https://github.com/delta-io/delta/blob/v3.3.2/docs/source/optimizations-oss.md#data-skipping">Delta Lake 3.3.2：Data skipping</a> · <a href="https://github.com/delta-io/delta/blob/v3.3.2/PROTOCOL.md#column-mapping">Column Mapping 协议</a></li>
+<li><strong>Lance 对照。</strong> 如果需求从「扫描一小时事件」换成「从大量记录里定位少量 embedding，或做向量检索」，除了文件是否可以排除，还要看高选择性读取和 index。Lance 的<a href="https://lance.org/format/#architecture-overview">公开设计</a>把 file、table 和 index 定义成不同层；这是负载变化后的设计线索，不是同一小时查询的性能结论。</li>
+</ul>
+<p>做布局实验时，先固定同一个版本和同一个查询窗口，比较可跳过的 manifest、候选文件和实际读取量，最后核对结果。若只比返回行数，看不出为这些行读了多少文件；若只比延迟，也无法确认是否靠漏读换来提速。</p></div>
+            </div>
+        </div>
+
+        <footer class="col-md-12">
+            <hr>
+            <p>用<a href="https://www.mkdocs.org/">MkDocs</a>建立的文档。</p>
+        </footer>
+        <script src="../../js/bootstrap.bundle.min.js"></script>
+        <script>
+            var base_url = "../..",
+                shortcuts = {"help": 191, "next": 78, "previous": 80, "search": 83};
+        </script>
+        <script src="../../js/base.js"></script>
+        <script src="../../assets/mermaid.mjs" type="module"></script>
+        <script src="../../search/main.js"></script>
+
+        <div class="modal" id="mkdocs_search_modal" tabindex="-1" role="dialog" aria-labelledby="searchModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-lg">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h4 class="modal-title" id="searchModalLabel">搜索</h4>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="关闭"></button>
+            </div>
+            <div class="modal-body">
+                <p>从这里您可以搜索这些文档。在下面输入您需要搜索的内容。</p>
+                <form>
+                    <div class="form-group">
+                        <input type="search" class="form-control" placeholder="搜索..." id="mkdocs-search-query" title="在此输入搜索内容">
+                    </div>
+                </form>
+                <div id="mkdocs-search-results" data-no-results-text="没有搜索到结果"></div>
+            </div>
+            <div class="modal-footer">
+            </div>
+        </div>
+    </div>
+</div><div class="modal" id="mkdocs_keyboard_modal" tabindex="-1" role="dialog" aria-labelledby="keyboardModalLabel" aria-hidden="true">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h4 class="modal-title" id="keyboardModalLabel">键盘热键</h4>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="关闭"></button>
+            </div>
+            <div class="modal-body">
+              <table class="table">
+                <thead>
+                  <tr>
+                    <th style="width: 20%;">键</th>
+                    <th>动作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td class="help shortcut"><kbd>?</kbd></td>
+                    <td>打开这个帮助</td>
+                  </tr>
+                  <tr>
+                    <td class="next shortcut"><kbd>n</kbd></td>
+                    <td>下一页面</td>
+                  </tr>
+                  <tr>
+                    <td class="prev shortcut"><kbd>p</kbd></td>
+                    <td>上一页面</td>
+                  </tr>
+                  <tr>
+                    <td class="search shortcut"><kbd>s</kbd></td>
+                    <td>搜索</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="modal-footer">
+            </div>
+        </div>
+    </div>
+</div>
+
+    </body>
+</html>
